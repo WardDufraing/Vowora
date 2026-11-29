@@ -26,6 +26,9 @@ export {
   taskPhases,
   milestonePhases,
   planningTasks,
+  planningTaskChecklistItems,
+  planningTaskCollaborators,
+  planningTaskDependencies,
   planningMilestones,
 } from "./schema.js";
 export { AuditEventWriter, OutboxEventWriter } from "./audit-outbox.js";

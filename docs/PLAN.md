@@ -47,8 +47,8 @@
 | 07-a | Organization and staff memberships | 06-c | Done | [Brief](steps/07-a.md) |
 | 07-b | Wedding planner assignment and fallback | 07-a | Done | [Brief](steps/07-b.md) |
 | 07-c | Planner handover and private notes | 07-b | In review | [Brief](steps/07-c.md) |
-| 08-a | Task and milestone domain | 07-c | In review | [Brief](steps/08-a.md) |
-| 08-b | Task interactions and dependencies | 08-a | Not started | [Brief](steps/08-b.md) |
+| 08-a | Task and milestone domain | 07-c | Done | [Brief](steps/08-a.md) |
+| 08-b | Task interactions and dependencies | 08-a | In review | [Brief](steps/08-b.md) |
 | 08-c | Timeline views and reusable templates | 08-b | Not started | [Brief](steps/08-c.md) |
 | 09-a | Contact records and visibility | 08-c | Not started | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a | Not started | [Brief](steps/09-b.md) |

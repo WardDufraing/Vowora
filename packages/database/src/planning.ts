@@ -1,4 +1,4 @@
-import { and, asc, eq, gt, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 import {
@@ -15,10 +15,15 @@ import {
 } from "./audit-outbox.js";
 import {
   milestonePhases,
+  auditEvents,
   planningMilestones,
+  planningTaskChecklistItems,
+  planningTaskCollaborators,
+  planningTaskDependencies,
   planningTasks,
   taskPhases,
   user,
+  weddings,
   weddingMemberships,
 } from "./schema.js";
 import {
@@ -41,7 +46,10 @@ export type PlanningMilestoneStatus =
   "not_started" | "in_progress" | "complete";
 
 export class PlanningUnavailableError extends Error {
-  constructor(readonly reason: "access_denied" | "conflict" | "invalid") {
+  constructor(
+    readonly reason:
+      "access_denied" | "conflict" | "invalid" | "confirmation_required",
+  ) {
     super("The planning operation is unavailable");
     this.name = "PlanningUnavailableError";
   }
@@ -100,21 +108,250 @@ function taskView(
   row: typeof planningTasks.$inferSelect,
   owner: { id: string; name: string } | null,
   editable: boolean,
+  details: TaskDetails = EMPTY_TASK_DETAILS,
+  today = weddingLocalDate(new Date(), "UTC"),
 ) {
   return Object.freeze({
     id: row.id,
     title: row.title,
     description: row.description,
     dueDate: row.dueDate,
+    reminderDate: row.reminderDate,
+    overdue:
+      row.lifecycle === "active" &&
+      row.status !== "complete" &&
+      row.dueDate !== null &&
+      row.dueDate < today,
     phaseId: row.phaseId,
     owner: owner ? { membershipId: owner.id, name: owner.name } : null,
     status: row.status as PlanningTaskStatus,
     blockedReason: row.blockedReason,
     lifecycle: row.lifecycle as "active" | "archived",
     completedAt: row.completedAt?.toISOString() ?? null,
+    checklist: details.checklist,
+    checklistProgress: {
+      completed: details.checklist.filter((item) => item.completed).length,
+      total: details.checklist.length,
+    },
+    collaborators: details.collaborators,
+    prerequisites: details.prerequisites.map((item) => ({
+      taskId: item.taskId,
+      title: item.title,
+      status: item.status,
+      overdue:
+        item.status !== "complete" &&
+        item.dueDate !== null &&
+        item.dueDate < today,
+      unresolved: item.status !== "complete",
+      dueDate: undefined,
+    })),
+    activity: details.activity,
     version: row.version,
     editable,
   });
+}
+
+function hideInaccessibleActivityMetadata(details: TaskDetails) {
+  return {
+    ...details,
+    activity: details.activity.map((event) => {
+      const metadata = { ...event.metadata };
+      delete metadata.prerequisiteTaskIds;
+      return { ...event, metadata };
+    }),
+  } satisfies TaskDetails;
+}
+
+type TaskDetails = {
+  checklist: Array<{
+    id: string;
+    label: string;
+    completed: boolean;
+    position: number;
+  }>;
+  collaborators: Array<{ membershipId: string; name: string }>;
+  prerequisites: Array<{
+    taskId: string;
+    title: string;
+    status: PlanningTaskStatus;
+    dueDate: string | null;
+    ownerMembershipId: string | null;
+  }>;
+  activity: Array<{
+    eventType: string;
+    occurredAt: string;
+    actorId: string;
+    metadata: Record<string, unknown>;
+  }>;
+};
+
+const EMPTY_TASK_DETAILS: TaskDetails = Object.freeze({
+  checklist: [],
+  collaborators: [],
+  prerequisites: [],
+  activity: [],
+});
+
+function weddingLocalDate(now: Date, timeZone: string) {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: Intl.DateTimeFormatPartTypes) =>
+    parts.find((item) => item.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
+}
+
+async function timeZoneForWedding<HKT extends PgQueryResultHKT>(
+  database: PlanningDatabase<HKT>,
+  weddingId: string,
+) {
+  const [row] = await database
+    .select({ timeZone: weddings.timeZone })
+    .from(weddings)
+    .where(eq(weddings.id, weddingId))
+    .limit(1);
+  if (!row) throw new PlanningUnavailableError("access_denied");
+  return row.timeZone;
+}
+
+async function loadTaskDetails<HKT extends PgQueryResultHKT>(
+  database: PlanningDatabase<HKT>,
+  weddingId: string,
+  taskIds: string[],
+) {
+  const result = new Map<string, TaskDetails>();
+  for (const taskId of taskIds)
+    result.set(taskId, {
+      checklist: [],
+      collaborators: [],
+      prerequisites: [],
+      activity: [],
+    });
+  if (taskIds.length === 0) return result;
+  const [checklist, collaborators, dependencies, activity] = await Promise.all([
+    database
+      .select()
+      .from(planningTaskChecklistItems)
+      .where(
+        and(
+          eq(planningTaskChecklistItems.weddingId, weddingId),
+          inArray(planningTaskChecklistItems.taskId, taskIds),
+        ),
+      )
+      .orderBy(
+        asc(planningTaskChecklistItems.taskId),
+        asc(planningTaskChecklistItems.position),
+      ),
+    database
+      .select({
+        taskId: planningTaskCollaborators.taskId,
+        membershipId: weddingMemberships.id,
+        name: user.name,
+      })
+      .from(planningTaskCollaborators)
+      .innerJoin(
+        weddingMemberships,
+        eq(weddingMemberships.id, planningTaskCollaborators.membershipId),
+      )
+      .innerJoin(user, eq(user.id, weddingMemberships.actorId))
+      .where(
+        and(
+          eq(planningTaskCollaborators.weddingId, weddingId),
+          inArray(planningTaskCollaborators.taskId, taskIds),
+        ),
+      )
+      .orderBy(asc(planningTaskCollaborators.taskId), asc(user.name)),
+    database
+      .select({
+        taskId: planningTaskDependencies.taskId,
+        prerequisiteTaskId: planningTaskDependencies.prerequisiteTaskId,
+      })
+      .from(planningTaskDependencies)
+      .where(
+        and(
+          eq(planningTaskDependencies.weddingId, weddingId),
+          inArray(planningTaskDependencies.taskId, taskIds),
+        ),
+      ),
+    database
+      .select({
+        subjectId: auditEvents.subjectId,
+        eventType: auditEvents.eventType,
+        occurredAt: auditEvents.occurredAt,
+        actorId: auditEvents.actorId,
+        metadata: auditEvents.metadata,
+      })
+      .from(auditEvents)
+      .where(
+        and(
+          eq(auditEvents.weddingId, weddingId),
+          eq(auditEvents.subjectType, "planning_task"),
+          inArray(auditEvents.subjectId, taskIds),
+        ),
+      )
+      .orderBy(desc(auditEvents.occurredAt))
+      .limit(Math.min(taskIds.length * 100, 5_000)),
+  ]);
+  const prerequisiteIds = [
+    ...new Set(dependencies.map((item) => item.prerequisiteTaskId)),
+  ];
+  const prerequisiteRows = prerequisiteIds.length
+    ? await database
+        .select({
+          id: planningTasks.id,
+          title: planningTasks.title,
+          status: planningTasks.status,
+          dueDate: planningTasks.dueDate,
+          ownerMembershipId: planningTasks.ownerMembershipId,
+        })
+        .from(planningTasks)
+        .where(
+          and(
+            eq(planningTasks.weddingId, weddingId),
+            inArray(planningTasks.id, prerequisiteIds),
+          ),
+        )
+    : [];
+  const prerequisiteById = new Map(
+    prerequisiteRows.map((item) => [item.id, item]),
+  );
+  for (const item of checklist)
+    result.get(item.taskId)?.checklist.push({
+      id: item.id,
+      label: item.label,
+      completed: item.completed,
+      position: item.position,
+    });
+  for (const item of collaborators)
+    result.get(item.taskId)?.collaborators.push({
+      membershipId: item.membershipId,
+      name: item.name,
+    });
+  for (const item of dependencies) {
+    const prerequisite = prerequisiteById.get(item.prerequisiteTaskId);
+    if (prerequisite)
+      result.get(item.taskId)?.prerequisites.push({
+        taskId: prerequisite.id,
+        title: prerequisite.title,
+        status: prerequisite.status as PlanningTaskStatus,
+        dueDate: prerequisite.dueDate,
+        ownerMembershipId: prerequisite.ownerMembershipId,
+      });
+  }
+  for (const item of activity) {
+    const details = result.get(item.subjectId);
+    if (details && details.activity.length < 100)
+      details.activity.push({
+        eventType: item.eventType,
+        occurredAt: item.occurredAt.toISOString(),
+        actorId: item.actorId,
+        metadata: item.metadata as Record<string, unknown>,
+      });
+  }
+  return result;
 }
 
 function milestoneView(
@@ -177,6 +414,7 @@ export async function listPlanningWorkspace<HKT extends PgQueryResultHKT>(
     limit?: number;
     expectedPermissionScopeVersion?: string;
   },
+  now = new Date(),
 ) {
   const limit = Math.min(Math.max(input.limit ?? 50, 1), 100);
   const state = new DatabaseWeddingAuthorizationState(database);
@@ -242,32 +480,53 @@ export async function listPlanningWorkspace<HKT extends PgQueryResultHKT>(
     )
     .orderBy(asc(planningTasks.id))
     .limit(limit + 1);
-  const tasks = rows.slice(0, limit).flatMap(({ task, ownerId, ownerName }) => {
+  const visibleRows = rows.slice(0, limit).filter(({ ownerId }) => {
     const assigned = ownerId !== null && ownerId === membershipIdForActor;
     const relationship = assigned ? "assigned" : "workspace";
-    if (
-      !permission(
+    return permission(
+      membership,
+      input.actorId,
+      input.weddingId,
+      "view",
+      relationship,
+    );
+  });
+  const detailsByTask = await loadTaskDetails(
+    database,
+    input.weddingId,
+    visibleRows.map(({ task }) => task.id),
+  );
+  const [{ timeZone = "UTC" } = {}] = await database
+    .select({ timeZone: weddings.timeZone })
+    .from(weddings)
+    .where(eq(weddings.id, input.weddingId))
+    .limit(1);
+  const today = weddingLocalDate(now, timeZone);
+  const tasks = visibleRows.map(({ task, ownerId, ownerName }) => {
+    const assigned = ownerId !== null && ownerId === membershipIdForActor;
+    const relationship = assigned ? "assigned" : "workspace";
+    const loadedDetails = detailsByTask.get(task.id) ?? EMPTY_TASK_DETAILS;
+    const details = canViewWorkspace
+      ? loadedDetails
+      : hideInaccessibleActivityMetadata({
+          ...loadedDetails,
+          prerequisites: loadedDetails.prerequisites.filter(
+            (item) => item.ownerMembershipId === membershipIdForActor,
+          ),
+        });
+    return taskView(
+      task,
+      ownerId && ownerName ? { id: ownerId, name: ownerName } : null,
+      permission(
         membership,
         input.actorId,
         input.weddingId,
-        "view",
+        "edit",
         relationship,
-      )
-    )
-      return [];
-    return [
-      taskView(
-        task,
-        ownerId && ownerName ? { id: ownerId, name: ownerName } : null,
-        permission(
-          membership,
-          input.actorId,
-          input.weddingId,
-          "edit",
-          relationship,
-        ),
       ),
-    ];
+      details,
+      today,
+    );
   });
 
   const milestoneRows = canViewWorkspace
@@ -353,8 +612,12 @@ export type CreatePlanningInput =
       title: string;
       description: string | null;
       dueDate: string | null;
+      reminderDate?: string | null;
       phaseId: string | null;
       ownerMembershipId: string | null;
+      collaboratorMembershipIds?: string[];
+      prerequisiteTaskIds?: string[];
+      checklist?: TaskChecklistMutation[];
     }
   | {
       kind: "milestone";
@@ -363,6 +626,19 @@ export type CreatePlanningInput =
       plannedDate: string;
       phaseId: string | null;
     };
+
+export type TaskChecklistMutation = {
+  id: string | null;
+  label: string;
+  completed: boolean;
+};
+
+type TaskInteractionMutation = {
+  reminderDate: string | null;
+  collaboratorMembershipIds: string[];
+  prerequisiteTaskIds: string[];
+  checklist: TaskChecklistMutation[];
+};
 
 async function assertCreateScope<HKT extends PgQueryResultHKT>(
   database: PlanningDatabase<HKT>,
@@ -377,6 +653,11 @@ async function assertCreateScope<HKT extends PgQueryResultHKT>(
   const membership = parseWeddingMembership(loaded.membership);
   if (permission(membership, actorId, weddingId, "edit", "workspace")) return;
   if (input.kind !== "task" || !input.ownerMembershipId || input.phaseId)
+    throw new PlanningUnavailableError("access_denied");
+  if (
+    (input.collaboratorMembershipIds?.length ?? 0) > 0 ||
+    (input.prerequisiteTaskIds?.length ?? 0) > 0
+  )
     throw new PlanningUnavailableError("access_denied");
   const [ownMembership] = await database
     .select({ id: weddingMemberships.id })
@@ -398,6 +679,7 @@ async function assertTaskUpdateScope<HKT extends PgQueryResultHKT>(
   actorId: string,
   weddingId: string,
   previous: typeof planningTasks.$inferSelect,
+  previousDetails: TaskDetails,
   input: Extract<UpdatePlanningInput, { kind: "task" }>,
 ) {
   const loaded = await new DatabaseWeddingAuthorizationState(
@@ -405,7 +687,8 @@ async function assertTaskUpdateScope<HKT extends PgQueryResultHKT>(
   ).loadWeddingMembership({ actorId, weddingId });
   if (!loaded) throw new PlanningUnavailableError("access_denied");
   const membership = parseWeddingMembership(loaded.membership);
-  if (permission(membership, actorId, weddingId, "edit", "workspace")) return;
+  if (permission(membership, actorId, weddingId, "edit", "workspace"))
+    return { canViewWorkspace: true, membershipId: null } as const;
   const [ownMembership] = await database
     .select({ id: weddingMemberships.id })
     .from(weddingMemberships)
@@ -424,6 +707,22 @@ async function assertTaskUpdateScope<HKT extends PgQueryResultHKT>(
     input.phaseId !== previous.phaseId
   )
     throw new PlanningUnavailableError("access_denied");
+  const sameIds = (left: string[], right: string[]) =>
+    JSON.stringify([...left].sort()) === JSON.stringify([...right].sort());
+  if (
+    (input.collaboratorMembershipIds !== undefined &&
+      !sameIds(
+        input.collaboratorMembershipIds,
+        previousDetails.collaborators.map((item) => item.membershipId),
+      )) ||
+    (input.prerequisiteTaskIds !== undefined &&
+      !sameIds(
+        input.prerequisiteTaskIds,
+        previousDetails.prerequisites.map((item) => item.taskId),
+      ))
+  )
+    throw new PlanningUnavailableError("access_denied");
+  return { canViewWorkspace: false, membershipId: ownMembership.id } as const;
 }
 
 async function assertPhase<HKT extends PgQueryResultHKT>(
@@ -477,6 +776,152 @@ async function assertOwner<HKT extends PgQueryResultHKT>(
     )
     .limit(1);
   if (!owner) throw new PlanningUnavailableError("invalid");
+}
+
+function uniqueIds(values: string[], maximum: number) {
+  const unique = [...new Set(values)];
+  if (unique.length !== values.length || unique.length > maximum)
+    throw new PlanningUnavailableError("invalid");
+  return unique;
+}
+
+async function reconcileTaskInteractions<HKT extends PgQueryResultHKT>(
+  call: AuthorizedTenantTransaction<PlanningDatabase<HKT>>,
+  weddingId: string,
+  taskId: string,
+  input: TaskInteractionMutation,
+  now: Date,
+) {
+  const collaboratorIds = uniqueIds(input.collaboratorMembershipIds, 50);
+  const prerequisiteIds = uniqueIds(input.prerequisiteTaskIds, 50);
+  if (prerequisiteIds.includes(taskId) || input.checklist.length > 100)
+    throw new PlanningUnavailableError("invalid");
+  const checklistIds = input.checklist.flatMap((item) =>
+    item.id === null ? [] : [item.id],
+  );
+  if (new Set(checklistIds).size !== checklistIds.length)
+    throw new PlanningUnavailableError("invalid");
+  const memberRows = collaboratorIds.length
+    ? await call.session
+        .select({ id: weddingMemberships.id })
+        .from(weddingMemberships)
+        .where(
+          and(
+            eq(weddingMemberships.weddingId, weddingId),
+            eq(weddingMemberships.status, "active"),
+            inArray(weddingMemberships.id, collaboratorIds),
+          ),
+        )
+    : [];
+  if (memberRows.length !== collaboratorIds.length)
+    throw new PlanningUnavailableError("invalid");
+  const [task] = await call.session
+    .select({ ownerMembershipId: planningTasks.ownerMembershipId })
+    .from(planningTasks)
+    .where(
+      and(eq(planningTasks.weddingId, weddingId), eq(planningTasks.id, taskId)),
+    )
+    .limit(1);
+  if (!task || collaboratorIds.includes(task.ownerMembershipId ?? ""))
+    throw new PlanningUnavailableError("invalid");
+  const prerequisiteRows = prerequisiteIds.length
+    ? await call.session
+        .select({ id: planningTasks.id })
+        .from(planningTasks)
+        .where(
+          and(
+            eq(planningTasks.weddingId, weddingId),
+            eq(planningTasks.lifecycle, "active"),
+            inArray(planningTasks.id, prerequisiteIds),
+          ),
+        )
+    : [];
+  if (prerequisiteRows.length !== prerequisiteIds.length)
+    throw new PlanningUnavailableError("invalid");
+
+  // Serialize dependency graph rewrites for one wedding so two concurrent
+  // transactions cannot each introduce one side of a cycle.
+  await call.session.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${weddingId}, 808))`,
+  );
+  await call.session
+    .delete(planningTaskDependencies)
+    .where(
+      and(
+        eq(planningTaskDependencies.weddingId, weddingId),
+        eq(planningTaskDependencies.taskId, taskId),
+      ),
+    );
+  for (const prerequisiteTaskId of prerequisiteIds) {
+    const queryResult = (await call.session.execute(sql`
+      WITH RECURSIVE ancestors(id) AS (
+        SELECT ${prerequisiteTaskId}::uuid
+        UNION
+        SELECT dependency.prerequisite_task_id
+        FROM planning_task_dependencies AS dependency
+        JOIN ancestors ON dependency.task_id = ancestors.id
+        WHERE dependency.wedding_id = ${weddingId}::uuid
+      )
+      SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = ${taskId}::uuid) AS cycle
+    `)) as unknown as { rows?: Array<{ cycle: boolean }> };
+    if (queryResult.rows?.[0]?.cycle)
+      throw new PlanningUnavailableError("invalid");
+    await call.session.insert(planningTaskDependencies).values({
+      weddingId,
+      taskId,
+      prerequisiteTaskId,
+    });
+  }
+
+  await call.session
+    .delete(planningTaskCollaborators)
+    .where(
+      and(
+        eq(planningTaskCollaborators.weddingId, weddingId),
+        eq(planningTaskCollaborators.taskId, taskId),
+      ),
+    );
+  if (collaboratorIds.length)
+    await call.session.insert(planningTaskCollaborators).values(
+      collaboratorIds.map((membershipId) => ({
+        weddingId,
+        taskId,
+        membershipId,
+      })),
+    );
+
+  const existingChecklist = await call.session
+    .select({ id: planningTaskChecklistItems.id })
+    .from(planningTaskChecklistItems)
+    .where(
+      and(
+        eq(planningTaskChecklistItems.weddingId, weddingId),
+        eq(planningTaskChecklistItems.taskId, taskId),
+      ),
+    );
+  const existingIds = new Set(existingChecklist.map((item) => item.id));
+  if (checklistIds.some((id) => !existingIds.has(id)))
+    throw new PlanningUnavailableError("invalid");
+  await call.session
+    .delete(planningTaskChecklistItems)
+    .where(
+      and(
+        eq(planningTaskChecklistItems.weddingId, weddingId),
+        eq(planningTaskChecklistItems.taskId, taskId),
+      ),
+    );
+  if (input.checklist.length)
+    await call.session.insert(planningTaskChecklistItems).values(
+      input.checklist.map((item, position) => ({
+        id: item.id ?? createUuidV7(),
+        weddingId,
+        taskId,
+        label: title(item.label, 500),
+        completed: item.completed,
+        position,
+        updatedAt: now,
+      })),
+    );
 }
 
 export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
@@ -555,6 +1000,12 @@ export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
       };
     }
     if (input.kind === "task") {
+      const interactions: TaskInteractionMutation = {
+        reminderDate: input.reminderDate ?? null,
+        collaboratorMembershipIds: input.collaboratorMembershipIds ?? [],
+        prerequisiteTaskIds: input.prerequisiteTaskIds ?? [],
+        checklist: input.checklist ?? [],
+      };
       await assertPhase(call.session, weddingId, input.phaseId, "task");
       await assertOwner(call.session, weddingId, input.ownerMembershipId);
       const [row] = await call.session
@@ -564,10 +1015,18 @@ export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
           title: title(input.title, 200),
           description: clean(input.description, 10_000),
           dueDate: input.dueDate,
+          reminderDate: interactions.reminderDate,
           phaseId: input.phaseId,
           ownerMembershipId: input.ownerMembershipId,
         })
         .returning();
+      await reconcileTaskInteractions(
+        call,
+        weddingId,
+        row!.id,
+        interactions,
+        now,
+      );
       await emit(
         call,
         "planning.task_created",
@@ -576,15 +1035,40 @@ export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
         {
           ownerMembershipId: row!.ownerMembershipId,
           dueDate: row!.dueDate,
+          reminderDate: row!.reminderDate,
+          collaboratorMembershipIds: interactions.collaboratorMembershipIds,
+          prerequisiteTaskIds: interactions.prerequisiteTaskIds,
+          checklistItems: interactions.checklist.length,
           version: row!.version,
         },
         now,
       );
+      if (row!.reminderDate)
+        await emit(
+          call,
+          "planning.task_reminder_scheduled",
+          "planning_task",
+          row!.id,
+          {
+            previousReminderDate: null,
+            reminderDate: row!.reminderDate,
+            deliveryPending: true,
+            version: row!.version,
+          },
+          now,
+        );
       return {
         ...taskView(
           row!,
           await ownerFor(call.session, row!.ownerMembershipId),
           true,
+          (await loadTaskDetails(call.session, weddingId, [row!.id])).get(
+            row!.id,
+          ),
+          weddingLocalDate(
+            now,
+            await timeZoneForWedding(call.session, weddingId),
+          ),
         ),
         recordType: "task" as const,
       };
@@ -638,8 +1122,13 @@ export type UpdatePlanningInput =
       title: string;
       description: string | null;
       dueDate: string | null;
+      reminderDate?: string | null;
       phaseId: string | null;
       ownerMembershipId: string | null;
+      collaboratorMembershipIds?: string[];
+      prerequisiteTaskIds?: string[];
+      checklist?: TaskChecklistMutation[];
+      confirmIncompleteChecklist?: boolean;
       status: PlanningTaskStatus;
       blockedReason: string | null;
       lifecycle: "active" | "archived";
@@ -840,6 +1329,10 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
         throw new PlanningUnavailableError("invalid");
       await assertPhase(call.session, weddingId, input.phaseId, "task");
       await assertOwner(call.session, weddingId, input.ownerMembershipId);
+      if (input.prerequisiteTaskIds !== undefined)
+        await call.session.execute(
+          sql`SELECT pg_advisory_xact_lock(hashtextextended(${weddingId}, 808))`,
+        );
       const [previous] = await call.session
         .select()
         .from(planningTasks)
@@ -853,26 +1346,101 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
         .limit(1);
       if (!previous || previous.version !== input.expectedVersion)
         throw new PlanningUnavailableError("conflict");
+      const previousDetails =
+        (await loadTaskDetails(call.session, weddingId, [recordId])).get(
+          recordId,
+        ) ?? EMPTY_TASK_DETAILS;
+      const interactions: TaskInteractionMutation = {
+        reminderDate:
+          input.reminderDate === undefined
+            ? previous.reminderDate
+            : input.reminderDate,
+        collaboratorMembershipIds:
+          input.collaboratorMembershipIds ??
+          previousDetails.collaborators.map((item) => item.membershipId),
+        prerequisiteTaskIds:
+          input.prerequisiteTaskIds ??
+          previousDetails.prerequisites.map((item) => item.taskId),
+        checklist:
+          input.checklist ??
+          previousDetails.checklist.map((item) => ({
+            id: item.id,
+            label: item.label,
+            completed: item.completed,
+          })),
+      };
       const nextTitle = title(input.title, 200);
       const nextDescription = clean(input.description, 10_000);
+      const previousInteractionShape = JSON.stringify({
+        reminderDate: previous.reminderDate,
+        collaboratorMembershipIds: previousDetails.collaborators
+          .map((item) => item.membershipId)
+          .sort(),
+        prerequisiteTaskIds: previousDetails.prerequisites
+          .map((item) => item.taskId)
+          .sort(),
+        checklist: previousDetails.checklist.map((item) => ({
+          id: item.id,
+          label: item.label,
+          completed: item.completed,
+        })),
+      });
+      const nextInteractionShape = JSON.stringify({
+        reminderDate: interactions.reminderDate,
+        collaboratorMembershipIds: [
+          ...interactions.collaboratorMembershipIds,
+        ].sort(),
+        prerequisiteTaskIds: [...interactions.prerequisiteTaskIds].sort(),
+        checklist: interactions.checklist,
+      });
+      const previousChildInteractionShape = JSON.stringify({
+        collaboratorMembershipIds: previousDetails.collaborators
+          .map((item) => item.membershipId)
+          .sort(),
+        prerequisiteTaskIds: previousDetails.prerequisites
+          .map((item) => item.taskId)
+          .sort(),
+        checklist: previousDetails.checklist.map((item) => ({
+          id: item.id,
+          label: item.label,
+          completed: item.completed,
+        })),
+      });
+      const nextChildInteractionShape = JSON.stringify({
+        collaboratorMembershipIds: [
+          ...interactions.collaboratorMembershipIds,
+        ].sort(),
+        prerequisiteTaskIds: [...interactions.prerequisiteTaskIds].sort(),
+        checklist: interactions.checklist,
+      });
       if (
         previous.lifecycle !== input.lifecycle &&
         (nextTitle !== previous.title ||
           nextDescription !== previous.description ||
           input.dueDate !== previous.dueDate ||
+          interactions.reminderDate !== previous.reminderDate ||
           input.phaseId !== previous.phaseId ||
           input.ownerMembershipId !== previous.ownerMembershipId ||
           input.status !== previous.status ||
-          input.blockedReason !== previous.blockedReason)
+          input.blockedReason !== previous.blockedReason ||
+          previousInteractionShape !== nextInteractionShape)
       )
         throw new PlanningUnavailableError("invalid");
       if (previous.lifecycle === "archived" && input.lifecycle === "archived")
         throw new PlanningUnavailableError("invalid");
-      await assertTaskUpdateScope(
+      if (
+        previous.status !== "complete" &&
+        input.status === "complete" &&
+        interactions.checklist.some((item) => !item.completed) &&
+        !input.confirmIncompleteChecklist
+      )
+        throw new PlanningUnavailableError("confirmation_required");
+      const updateScope = await assertTaskUpdateScope(
         call.session,
         operation.authorization.actorId,
         weddingId,
         previous,
+        previousDetails,
         input,
       );
       const [row] = await call.session
@@ -881,6 +1449,7 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
           title: nextTitle,
           description: nextDescription,
           dueDate: input.dueDate,
+          reminderDate: interactions.reminderDate,
           phaseId: input.phaseId,
           ownerMembershipId: input.ownerMembershipId,
           status: input.status,
@@ -903,6 +1472,17 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
         )
         .returning();
       if (!row) throw new PlanningUnavailableError("conflict");
+      if (
+        previous.lifecycle === row.lifecycle &&
+        previousChildInteractionShape !== nextChildInteractionShape
+      )
+        await reconcileTaskInteractions(
+          call,
+          weddingId,
+          row.id,
+          interactions,
+          now,
+        );
       const events: Array<[string, Record<string, unknown>]> = [];
       if (previous.status !== "complete" && row.status === "complete")
         events.push(["planning.task_completed", { notify: false }]);
@@ -929,8 +1509,64 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
             previousDueDate: previous.dueDate,
             dueDate: row.dueDate,
             notifyOwnerMembershipId: row.ownerMembershipId,
+            notifyCollaboratorMembershipIds:
+              interactions.collaboratorMembershipIds,
           },
         ]);
+      if (previous.reminderDate !== row.reminderDate)
+        events.push([
+          row.reminderDate
+            ? "planning.task_reminder_scheduled"
+            : "planning.task_reminder_cancelled",
+          {
+            previousReminderDate: previous.reminderDate,
+            reminderDate: row.reminderDate,
+            deliveryPending: row.reminderDate !== null,
+          },
+        ]);
+      if (previousInteractionShape !== nextInteractionShape) {
+        if (
+          JSON.stringify(previousDetails.checklist) !==
+          JSON.stringify(
+            interactions.checklist.map((item, position) => ({
+              ...item,
+              position,
+            })),
+          )
+        )
+          events.push([
+            "planning.task_checklist_changed",
+            {
+              completed: interactions.checklist.filter((item) => item.completed)
+                .length,
+              total: interactions.checklist.length,
+              notify: false,
+            },
+          ]);
+        if (
+          JSON.stringify(
+            previousDetails.collaborators
+              .map((item) => item.membershipId)
+              .sort(),
+          ) !==
+          JSON.stringify([...interactions.collaboratorMembershipIds].sort())
+        )
+          events.push([
+            "planning.task_collaborators_changed",
+            {
+              collaboratorMembershipIds: interactions.collaboratorMembershipIds,
+            },
+          ]);
+        if (
+          JSON.stringify(
+            previousDetails.prerequisites.map((item) => item.taskId).sort(),
+          ) !== JSON.stringify([...interactions.prerequisiteTaskIds].sort())
+        )
+          events.push([
+            "planning.task_dependencies_changed",
+            { prerequisiteTaskIds: interactions.prerequisiteTaskIds },
+          ]);
+      }
       if (events.length === 0)
         events.push([
           "planning.task_updated",
@@ -945,11 +1581,28 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
           { ...metadata, version: row.version },
           now,
         );
+      const loadedDetails =
+        (await loadTaskDetails(call.session, weddingId, [row.id])).get(
+          row.id,
+        ) ?? EMPTY_TASK_DETAILS;
+      const visibleDetails = updateScope.canViewWorkspace
+        ? loadedDetails
+        : hideInaccessibleActivityMetadata({
+            ...loadedDetails,
+            prerequisites: loadedDetails.prerequisites.filter(
+              (item) => item.ownerMembershipId === updateScope.membershipId,
+            ),
+          });
       return {
         ...taskView(
           row,
           await ownerFor(call.session, row.ownerMembershipId),
           true,
+          visibleDetails,
+          weddingLocalDate(
+            now,
+            await timeZoneForWedding(call.session, weddingId),
+          ),
         ),
         recordType: "task" as const,
       };

@@ -42,6 +42,14 @@ const planningTables = [
   "milestone_phases",
   "planning_tasks",
   "planning_milestones",
+  "planning_task_checklist_items",
+  "planning_task_collaborators",
+  "planning_task_dependencies",
+] as const;
+const planningInteractionTables = [
+  "planning_task_checklist_items",
+  "planning_task_collaborators",
+  "planning_task_dependencies",
 ] as const;
 const allApplicationTables = [
   "schema_metadata",
@@ -77,7 +85,11 @@ const planningLifecycleGuardBodies = {
   vowora_guard_planning_milestone_lifecycle:
     "BEGIN IF OLD.lifecycle = 'trashed' THEN IF pg_catalog.pg_trigger_depth() > 1 AND NEW.lifecycle = 'trashed' THEN IF NEW.trashed_at IS DISTINCT FROM OLD.trashed_at OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.planned_date IS DISTINCT FROM OLD.planned_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'phase lifecycle must preserve trashed planning milestone contents' USING ERRCODE = '23514'; END IF; ELSIF NEW.lifecycle <> 'active' OR NEW.trashed_at IS NOT NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.restorable_phase_id IS DISTINCT FROM OLD.restorable_phase_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.planned_date IS DISTINCT FROM OLD.planned_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'trashed planning milestone is immutable except for restore' USING ERRCODE = '23514'; END IF; ELSIF NEW.lifecycle = 'trashed' THEN IF NEW.trashed_at IS NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.restorable_phase_id IS DISTINCT FROM OLD.restorable_phase_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.planned_date IS DISTINCT FROM OLD.planned_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'planning milestone trash must preserve milestone contents' USING ERRCODE = '23514'; END IF; END IF; RETURN NEW; END;",
   vowora_guard_planning_task_lifecycle:
-    "BEGIN IF OLD.lifecycle = 'archived' THEN IF NEW.lifecycle <> 'active' OR NEW.archived_at IS NOT NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.owner_membership_id IS DISTINCT FROM OLD.owner_membership_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.due_date IS DISTINCT FROM OLD.due_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.blocked_reason IS DISTINCT FROM OLD.blocked_reason OR NEW.completed_at IS DISTINCT FROM OLD.completed_at OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'archived planning task is immutable except for restore' USING ERRCODE = '23514'; END IF; ELSIF NEW.lifecycle = 'archived' THEN IF NEW.archived_at IS NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.owner_membership_id IS DISTINCT FROM OLD.owner_membership_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.due_date IS DISTINCT FROM OLD.due_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.blocked_reason IS DISTINCT FROM OLD.blocked_reason OR NEW.completed_at IS DISTINCT FROM OLD.completed_at OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'planning task archive must preserve task contents' USING ERRCODE = '23514'; END IF; END IF; RETURN NEW; END;",
+    "BEGIN IF OLD.lifecycle = 'archived' THEN IF NEW.lifecycle <> 'active' OR NEW.archived_at IS NOT NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.owner_membership_id IS DISTINCT FROM OLD.owner_membership_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.due_date IS DISTINCT FROM OLD.due_date OR NEW.reminder_date IS DISTINCT FROM OLD.reminder_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.blocked_reason IS DISTINCT FROM OLD.blocked_reason OR NEW.completed_at IS DISTINCT FROM OLD.completed_at OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'archived planning task is immutable except for restore' USING ERRCODE = '23514'; END IF; ELSIF NEW.lifecycle = 'archived' THEN IF NEW.archived_at IS NULL OR NEW.phase_id IS DISTINCT FROM OLD.phase_id OR NEW.owner_membership_id IS DISTINCT FROM OLD.owner_membership_id OR NEW.title IS DISTINCT FROM OLD.title OR NEW.description IS DISTINCT FROM OLD.description OR NEW.due_date IS DISTINCT FROM OLD.due_date OR NEW.reminder_date IS DISTINCT FROM OLD.reminder_date OR NEW.status IS DISTINCT FROM OLD.status OR NEW.blocked_reason IS DISTINCT FROM OLD.blocked_reason OR NEW.completed_at IS DISTINCT FROM OLD.completed_at OR NEW.version <> OLD.version + 1 THEN RAISE EXCEPTION 'planning task archive must preserve task contents' USING ERRCODE = '23514'; END IF; END IF; RETURN NEW; END;",
+  vowora_guard_planning_task_dependency_cycle:
+    "DECLARE has_cycle boolean; excluded_dependency_id uuid; BEGIN PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(NEW.wedding_id::text, 808)); IF TG_OP = 'UPDATE' THEN excluded_dependency_id := OLD.id; END IF; EXECUTE pg_catalog.format( 'WITH RECURSIVE ancestors(id) AS ( SELECT $1::uuid UNION SELECT dependency.prerequisite_task_id FROM %I.planning_task_dependencies AS dependency JOIN ancestors ON dependency.task_id = ancestors.id WHERE dependency.wedding_id = $2::uuid AND ($3::uuid IS NULL OR dependency.id <> $3::uuid) ) SELECT EXISTS(SELECT 1 FROM ancestors WHERE id = $4::uuid)', TG_TABLE_SCHEMA ) INTO has_cycle USING NEW.prerequisite_task_id, NEW.wedding_id, excluded_dependency_id, NEW.task_id; IF has_cycle THEN RAISE EXCEPTION 'planning task dependency cycle is not allowed' USING ERRCODE = '23514'; END IF; RETURN NEW; END;",
+  vowora_guard_planning_task_interaction_lifecycle:
+    "DECLARE target_wedding_id uuid; target_task_id uuid; parent_lifecycle text; BEGIN IF TG_OP = 'DELETE' THEN target_wedding_id := OLD.wedding_id; target_task_id := OLD.task_id; ELSE target_wedding_id := NEW.wedding_id; target_task_id := NEW.task_id; END IF; IF TG_OP = 'UPDATE' AND ( NEW.wedding_id IS DISTINCT FROM OLD.wedding_id OR NEW.task_id IS DISTINCT FROM OLD.task_id ) THEN RAISE EXCEPTION 'planning task interaction parent is immutable' USING ERRCODE = '23514'; END IF; EXECUTE pg_catalog.format( 'SELECT lifecycle FROM %I.planning_tasks WHERE wedding_id = $1 AND id = $2', TG_TABLE_SCHEMA ) INTO parent_lifecycle USING target_wedding_id, target_task_id; IF parent_lifecycle IS DISTINCT FROM 'active' THEN RAISE EXCEPTION 'archived planning task interactions are immutable' USING ERRCODE = '23514'; END IF; IF TG_OP = 'DELETE' THEN RETURN OLD; END IF; RETURN NEW; END;",
 } as const;
 
 export class PersistentMigrationError extends Error {
@@ -127,7 +139,13 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
     return new Set(["SELECT", "INSERT"]);
   }
   if ((planningTables as readonly string[]).includes(tableName)) {
-    return new Set(["SELECT", "INSERT"]);
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...((planningInteractionTables as readonly string[]).includes(tableName)
+        ? ["DELETE"]
+        : []),
+    ]);
   }
   return new Set<string>();
 }
@@ -277,6 +295,7 @@ function expectedColumnPrivileges(
         "title",
         "description",
         "due_date",
+        "reminder_date",
         "status",
         "blocked_reason",
         "lifecycle",
@@ -551,6 +570,9 @@ async function reconcileRuntimeGrants(
     );
     await client.query(`GRANT SELECT, INSERT ON TABLE ${planning} TO ${role}`);
     await client.query(
+      `GRANT DELETE ON TABLE ${planningInteractionTables.map(quoteIdentifier).join(", ")} TO ${role}`,
+    );
+    await client.query(
       `GRANT UPDATE ("status", "accepted_by_actor_id", "rejected_by_actor_id", "revoked_by_actor_id", "accepted_at", "rejected_at", "revoked_at", "replaced_by_invitation_id", "updated_at") ON TABLE "wedding_organization_invitations" TO ${role}`,
     );
     await client.query(
@@ -572,7 +594,7 @@ async function reconcileRuntimeGrants(
       `GRANT UPDATE ("name", "status", "trashed_at", "position", "version", "updated_at") ON TABLE "milestone_phases" TO ${role}`,
     );
     await client.query(
-      `GRANT UPDATE ("phase_id", "owner_membership_id", "title", "description", "due_date", "status", "blocked_reason", "lifecycle", "archived_at", "completed_at", "version", "updated_at") ON TABLE "planning_tasks" TO ${role}`,
+      `GRANT UPDATE ("phase_id", "owner_membership_id", "title", "description", "due_date", "reminder_date", "status", "blocked_reason", "lifecycle", "archived_at", "completed_at", "version", "updated_at") ON TABLE "planning_tasks" TO ${role}`,
     );
     await client.query(
       `GRANT UPDATE ("phase_id", "restorable_phase_id", "title", "description", "planned_date", "status", "lifecycle", "trashed_at", "version", "updated_at") ON TABLE "planning_milestones" TO ${role}`,
@@ -887,13 +909,15 @@ async function verifyRuntimeGrants(
         AND routine.proname IN (
           'vowora_apply_milestone_phase_lifecycle',
           'vowora_guard_planning_milestone_lifecycle',
-          'vowora_guard_planning_task_lifecycle'
+          'vowora_guard_planning_task_lifecycle',
+          'vowora_guard_planning_task_dependency_cycle',
+          'vowora_guard_planning_task_interaction_lifecycle'
         )
         AND routine.pronargs = 0
         AND routine.prorettype = 'trigger'::regtype
         AND routine.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
         AND NOT trigger.tgisinternal
-      ORDER BY routine.proname`,
+      ORDER BY routine.proname, trigger.tgname`,
   );
   const expectedPlanningGuards = [
     {
@@ -922,6 +946,36 @@ async function verifyRuntimeGrants(
       trigger_column_count: 0,
       trigger_condition: null,
     },
+    {
+      function_name: "vowora_guard_planning_task_dependency_cycle",
+      function_owner: config.migrationUsername,
+      is_security_definer: false,
+      function_settings: ["search_path=pg_catalog"],
+      function_body:
+        planningLifecycleGuardBodies.vowora_guard_planning_task_dependency_cycle,
+      trigger_name: "planning_task_dependencies_cycle_guard",
+      trigger_enabled: "O",
+      trigger_type: 23,
+      trigger_column_count: 0,
+      trigger_condition: null,
+    },
+    ...[
+      "planning_task_checklist_items_lifecycle_guard",
+      "planning_task_collaborators_lifecycle_guard",
+      "planning_task_dependencies_lifecycle_guard",
+    ].map((trigger_name) => ({
+      function_name: "vowora_guard_planning_task_interaction_lifecycle",
+      function_owner: config.migrationUsername,
+      is_security_definer: false,
+      function_settings: ["search_path=pg_catalog"],
+      function_body:
+        planningLifecycleGuardBodies.vowora_guard_planning_task_interaction_lifecycle,
+      trigger_name,
+      trigger_enabled: "O",
+      trigger_type: 31,
+      trigger_column_count: 0,
+      trigger_condition: null,
+    })),
     {
       function_name: "vowora_guard_planning_task_lifecycle",
       function_owner: config.migrationUsername,
@@ -999,7 +1053,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 23) {
+  if (allApplicationTables.length !== 26) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

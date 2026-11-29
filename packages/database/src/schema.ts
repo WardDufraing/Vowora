@@ -1105,6 +1105,7 @@ export const planningTasks = pgTable(
     title: text("title").notNull(),
     description: text("description"),
     dueDate: date("due_date", { mode: "string" }),
+    reminderDate: date("reminder_date", { mode: "string" }),
     status: text("status").notNull().default("not_started"),
     blockedReason: text("blocked_reason"),
     lifecycle: text("lifecycle").notNull().default("active"),
@@ -1158,6 +1159,10 @@ export const planningTasks = pgTable(
       table.dueDate,
     ),
     index("planning_tasks_owner_idx").on(table.ownerMembershipId),
+    uniqueIndex("planning_tasks_wedding_id_unique_idx").on(
+      table.weddingId,
+      table.id,
+    ),
     foreignKey({
       columns: [table.weddingId, table.phaseId],
       foreignColumns: [taskPhases.weddingId, taskPhases.id],
@@ -1168,6 +1173,117 @@ export const planningTasks = pgTable(
       foreignColumns: [weddingMemberships.weddingId, weddingMemberships.id],
       name: "planning_tasks_owner_same_wedding_fk",
     }),
+  ],
+);
+
+/** Simple checklist rows remain part of the parent task: they deliberately do
+ * not carry independent owners or dates (DEC-267). Parent task versioning is
+ * the optimistic-concurrency boundary for checklist edits. */
+export const planningTaskChecklistItems = pgTable(
+  "planning_task_checklist_items",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    label: text("label").notNull(),
+    completed: boolean("completed").notNull().default(false),
+    position: integer("position").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      "planning_task_checklist_items_label_length",
+      sql`char_length(btrim(${table.label})) BETWEEN 1 AND 500`,
+    ),
+    check(
+      "planning_task_checklist_items_position_nonnegative",
+      sql`${table.position} >= 0`,
+    ),
+    foreignKey({
+      columns: [table.weddingId, table.taskId],
+      foreignColumns: [planningTasks.weddingId, planningTasks.id],
+      name: "planning_task_checklist_items_task_same_wedding_fk",
+    }).onDelete("cascade"),
+    uniqueIndex("planning_task_checklist_items_task_position_unique_idx").on(
+      table.taskId,
+      table.position,
+    ),
+    index("planning_task_checklist_items_task_idx").on(table.taskId),
+  ],
+);
+
+/** Collaborators help with a task without becoming its accountable owner and
+ * without gaining workspace permission through assignment (DEC-194). */
+export const planningTaskCollaborators = pgTable(
+  "planning_task_collaborators",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    membershipId: uuid("membership_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.weddingId, table.taskId],
+      foreignColumns: [planningTasks.weddingId, planningTasks.id],
+      name: "planning_task_collaborators_task_same_wedding_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.weddingId, table.membershipId],
+      foreignColumns: [weddingMemberships.weddingId, weddingMemberships.id],
+      name: "planning_task_collaborators_member_same_wedding_fk",
+    }),
+    uniqueIndex("planning_task_collaborators_task_member_unique_idx").on(
+      table.taskId,
+      table.membershipId,
+    ),
+    index("planning_task_collaborators_member_idx").on(table.membershipId),
+  ],
+);
+
+/** Directed optional prerequisites are planning context, not a hard workflow
+ * lock. Database and application validation reject self/circular links. */
+export const planningTaskDependencies = pgTable(
+  "planning_task_dependencies",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+    prerequisiteTaskId: uuid("prerequisite_task_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    check(
+      "planning_task_dependencies_not_self",
+      sql`${table.taskId} <> ${table.prerequisiteTaskId}`,
+    ),
+    foreignKey({
+      columns: [table.weddingId, table.taskId],
+      foreignColumns: [planningTasks.weddingId, planningTasks.id],
+      name: "planning_task_dependencies_task_same_wedding_fk",
+    }).onDelete("cascade"),
+    foreignKey({
+      columns: [table.weddingId, table.prerequisiteTaskId],
+      foreignColumns: [planningTasks.weddingId, planningTasks.id],
+      name: "planning_task_dependencies_prerequisite_same_wedding_fk",
+    }).onDelete("restrict"),
+    uniqueIndex("planning_task_dependencies_pair_unique_idx").on(
+      table.taskId,
+      table.prerequisiteTaskId,
+    ),
+    index("planning_task_dependencies_prerequisite_idx").on(
+      table.prerequisiteTaskId,
+    ),
   ],
 );
 
@@ -1265,4 +1381,10 @@ export type OrganizationPrivateNoteRow =
 export type TaskPhaseRow = typeof taskPhases.$inferSelect;
 export type MilestonePhaseRow = typeof milestonePhases.$inferSelect;
 export type PlanningTaskRow = typeof planningTasks.$inferSelect;
+export type PlanningTaskChecklistItemRow =
+  typeof planningTaskChecklistItems.$inferSelect;
+export type PlanningTaskCollaboratorRow =
+  typeof planningTaskCollaborators.$inferSelect;
+export type PlanningTaskDependencyRow =
+  typeof planningTaskDependencies.$inferSelect;
 export type PlanningMilestoneRow = typeof planningMilestones.$inferSelect;

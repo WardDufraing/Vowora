@@ -527,6 +527,102 @@ describe("task and milestone domain", () => {
             },
           ),
         ).resolves.toMatchObject({ status: "in_progress", version: 2 });
+        const hiddenPrerequisite = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Partner-only prerequisite",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        if (hiddenPrerequisite.recordType !== "task")
+          throw new Error("Expected task");
+        await updatePlanningRecord(
+          database,
+          await updateOperation(
+            database,
+            state.actor.partner,
+            state.weddingId,
+            assigned.id,
+          ),
+          assigned.id,
+          {
+            kind: "task",
+            expectedVersion: 2,
+            title: assigned.title,
+            description: null,
+            dueDate: null,
+            phaseId: assignedPhase.id,
+            ownerMembershipId: state.helperMembershipId,
+            prerequisiteTaskIds: [hiddenPrerequisite.id],
+            status: "in_progress",
+            blockedReason: null,
+            lifecycle: "active",
+          },
+        );
+        const scopedUpdate = await updatePlanningRecord(
+          database,
+          await updateOperation(
+            database,
+            state.actor.helper,
+            state.weddingId,
+            assigned.id,
+          ),
+          assigned.id,
+          {
+            kind: "task",
+            expectedVersion: 3,
+            title: assigned.title,
+            description: null,
+            dueDate: null,
+            phaseId: assignedPhase.id,
+            ownerMembershipId: state.helperMembershipId,
+            status: "blocked",
+            blockedReason: null,
+            lifecycle: "active",
+          },
+        );
+        if (scopedUpdate.recordType !== "task")
+          throw new Error("Expected task");
+        expect(scopedUpdate.prerequisites).toEqual([]);
+        expect(JSON.stringify(scopedUpdate.activity)).not.toContain(
+          hiddenPrerequisite.id,
+        );
+        expect(
+          await database
+            .select()
+            .from(tables.planningTaskDependencies)
+            .where(eq(tables.planningTaskDependencies.taskId, assigned.id)),
+        ).toHaveLength(1);
+        await expect(
+          updatePlanningRecord(
+            database,
+            await updateOperation(
+              database,
+              state.actor.helper,
+              state.weddingId,
+              assigned.id,
+            ),
+            assigned.id,
+            {
+              kind: "task",
+              expectedVersion: 4,
+              title: assigned.title,
+              description: null,
+              dueDate: null,
+              phaseId: assignedPhase.id,
+              ownerMembershipId: state.helperMembershipId,
+              prerequisiteTaskIds: [],
+              status: "blocked",
+              blockedReason: null,
+              lifecycle: "active",
+            },
+          ),
+        ).rejects.toMatchObject({ reason: "access_denied" });
         const own = await createPlanningRecord(
           database,
           await createOperation(database, state.actor.helper, state.weddingId),
@@ -1032,6 +1128,445 @@ describe("task and milestone domain", () => {
           restorablePhaseId: phase.id,
           version: 2,
         });
+      },
+    );
+  });
+
+  it("persists checklist, collaborator, reminder and non-blocking prerequisite context", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `planning-interactions-${randomUUID()}`,
+      async ({ client }) => {
+        const database = createTestDatabase(client);
+        const state = await seed(database);
+        const prerequisite = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Choose venue",
+            description: null,
+            dueDate: "2027-03-01",
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        if (prerequisite.recordType !== "task")
+          throw new Error("Expected task");
+        const dependent = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Finalize invitations",
+            description: null,
+            dueDate: "2027-03-01",
+            reminderDate: "2027-02-25",
+            phaseId: null,
+            ownerMembershipId: null,
+            collaboratorMembershipIds: [state.helperMembershipId],
+            prerequisiteTaskIds: [prerequisite.id],
+            checklist: [
+              { id: null, label: "Proofread", completed: false },
+              { id: null, label: "Approve", completed: true },
+            ],
+          },
+          new Date("2027-03-02T10:00:00Z"),
+        );
+        if (dependent.recordType !== "task") throw new Error("Expected task");
+        expect(dependent).toMatchObject({
+          reminderDate: "2027-02-25",
+          overdue: true,
+          checklistProgress: { completed: 1, total: 2 },
+          collaborators: [{ membershipId: state.helperMembershipId }],
+          prerequisites: [
+            { taskId: prerequisite.id, unresolved: true, overdue: true },
+          ],
+        });
+        expect(dependent.activity.map((item) => item.eventType)).toContain(
+          "planning.task_reminder_scheduled",
+        );
+        await expect(
+          updatePlanningRecord(
+            database,
+            await updateOperation(
+              database,
+              state.actor.partner,
+              state.weddingId,
+              dependent.id,
+            ),
+            dependent.id,
+            {
+              kind: "task",
+              expectedVersion: 1,
+              title: dependent.title,
+              description: null,
+              dueDate: dependent.dueDate,
+              reminderDate: dependent.reminderDate,
+              phaseId: null,
+              ownerMembershipId: null,
+              collaboratorMembershipIds: [state.helperMembershipId],
+              prerequisiteTaskIds: [prerequisite.id],
+              checklist: dependent.checklist.map((item) => ({
+                id: item.id,
+                label: item.label,
+                completed: item.completed,
+              })),
+              confirmIncompleteChecklist: false,
+              status: "complete",
+              blockedReason: null,
+              lifecycle: "active",
+            },
+          ),
+        ).rejects.toMatchObject({ reason: "confirmation_required" });
+        const completed = await updatePlanningRecord(
+          database,
+          await updateOperation(
+            database,
+            state.actor.partner,
+            state.weddingId,
+            dependent.id,
+          ),
+          dependent.id,
+          {
+            kind: "task",
+            expectedVersion: 1,
+            title: dependent.title,
+            description: null,
+            dueDate: dependent.dueDate,
+            reminderDate: dependent.reminderDate,
+            phaseId: null,
+            ownerMembershipId: null,
+            collaboratorMembershipIds: [state.helperMembershipId],
+            prerequisiteTaskIds: [prerequisite.id],
+            checklist: dependent.checklist.map((item) => ({
+              id: item.id,
+              label: item.label,
+              completed: item.completed,
+            })),
+            confirmIncompleteChecklist: true,
+            status: "complete",
+            blockedReason: null,
+            lifecycle: "active",
+          },
+        );
+        if (completed.recordType !== "task") throw new Error("Expected task");
+        expect(completed).toMatchObject({
+          status: "complete",
+          overdue: false,
+          checklistProgress: { completed: 1, total: 2 },
+        });
+        expect(completed.activity.map((item) => item.eventType)).toEqual(
+          expect.arrayContaining(["planning.task_completed"]),
+        );
+        const reopened = await updatePlanningRecord(
+          database,
+          await updateOperation(
+            database,
+            state.actor.partner,
+            state.weddingId,
+            dependent.id,
+          ),
+          dependent.id,
+          {
+            kind: "task",
+            expectedVersion: 2,
+            title: dependent.title,
+            description: null,
+            dueDate: dependent.dueDate,
+            reminderDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+            status: "in_progress",
+            blockedReason: null,
+            lifecycle: "active",
+          },
+        );
+        if (reopened.recordType !== "task") throw new Error("Expected task");
+        expect(reopened.reminderDate).toBeNull();
+        expect(reopened.activity.map((item) => item.eventType)).toContain(
+          "planning.task_reminder_cancelled",
+        );
+
+        const allChecked = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Submit stationery order",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+            checklist: [
+              { id: null, label: "Approve final proof", completed: false },
+            ],
+          },
+        );
+        if (allChecked.recordType !== "task") throw new Error("Expected task");
+        await expect(
+          updatePlanningRecord(
+            database,
+            await updateOperation(
+              database,
+              state.actor.partner,
+              state.weddingId,
+              allChecked.id,
+            ),
+            allChecked.id,
+            {
+              kind: "task",
+              expectedVersion: 1,
+              title: allChecked.title,
+              description: null,
+              dueDate: null,
+              phaseId: null,
+              ownerMembershipId: null,
+              checklist: allChecked.checklist.map((item) => ({
+                id: item.id,
+                label: item.label,
+                completed: true,
+              })),
+              status: "complete",
+              blockedReason: null,
+              lifecycle: "active",
+            },
+          ),
+        ).resolves.toMatchObject({
+          status: "complete",
+          checklistProgress: { completed: 1, total: 1 },
+        });
+
+        const archived = await updatePlanningRecord(
+          database,
+          await updateOperation(
+            database,
+            state.actor.partner,
+            state.weddingId,
+            dependent.id,
+          ),
+          dependent.id,
+          {
+            kind: "task",
+            expectedVersion: 3,
+            title: reopened.title,
+            description: null,
+            dueDate: reopened.dueDate,
+            phaseId: null,
+            ownerMembershipId: null,
+            status: reopened.status,
+            blockedReason: null,
+            lifecycle: "archived",
+          },
+        );
+        if (archived.recordType !== "task") throw new Error("Expected task");
+        expect(archived.lifecycle).toBe("archived");
+        await expect(
+          database
+            .delete(tables.planningTaskChecklistItems)
+            .where(eq(tables.planningTaskChecklistItems.taskId, dependent.id)),
+        ).rejects.toMatchObject({ cause: { code: "23514" } });
+      },
+    );
+  });
+
+  it("rejects self, cross-wedding and circular prerequisite graphs", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `planning-dependencies-${randomUUID()}`,
+      async ({ client }) => {
+        const database = createTestDatabase(client);
+        const state = await seed(database);
+        const first = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "First",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        const second = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Second",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+            prerequisiteTaskIds: [first.id],
+          },
+        );
+        const foreign = await createPlanningRecord(
+          database,
+          await createOperation(
+            database,
+            state.actor.outsider,
+            state.foreignWeddingId,
+          ),
+          {
+            kind: "task",
+            title: "Foreign",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        if (
+          first.recordType !== "task" ||
+          second.recordType !== "task" ||
+          foreign.recordType !== "task"
+        )
+          throw new Error("Expected tasks");
+        const updateFirst = async (prerequisiteTaskIds: string[]) =>
+          updatePlanningRecord(
+            database,
+            await updateOperation(
+              database,
+              state.actor.partner,
+              state.weddingId,
+              first.id,
+            ),
+            first.id,
+            {
+              kind: "task",
+              expectedVersion: 1,
+              title: first.title,
+              description: null,
+              dueDate: null,
+              phaseId: null,
+              ownerMembershipId: null,
+              prerequisiteTaskIds,
+              status: "not_started",
+              blockedReason: null,
+              lifecycle: "active",
+            },
+          );
+        await expect(updateFirst([first.id])).rejects.toMatchObject({
+          reason: "invalid",
+        });
+        await expect(updateFirst([foreign.id])).rejects.toMatchObject({
+          reason: "invalid",
+        });
+        await expect(updateFirst([second.id])).rejects.toMatchObject({
+          reason: "invalid",
+        });
+        await expect(
+          database.insert(tables.planningTaskDependencies).values({
+            weddingId: state.weddingId,
+            taskId: first.id,
+            prerequisiteTaskId: second.id,
+          }),
+        ).rejects.toMatchObject({ cause: { code: "23514" } });
+      },
+    );
+  });
+
+  it("serializes concurrent opposite dependency updates without creating a cycle", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `planning-dependency-race-${randomUUID()}`,
+      async ({ client, schemaName }) => {
+        const database = createTestDatabase(client);
+        const state = await seed(database);
+        const first = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "First concurrent task",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        const second = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Second concurrent task",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        if (first.recordType !== "task" || second.recordType !== "task")
+          throw new Error("Expected tasks");
+        const connection = {
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        };
+        const firstClient = new Client(connection);
+        const secondClient = new Client(connection);
+        await firstClient.connect();
+        await secondClient.connect();
+        try {
+          const firstDatabase = createTestDatabase(firstClient);
+          const secondDatabase = createTestDatabase(secondClient);
+          const firstOperation = await updateOperation(
+            firstDatabase,
+            state.actor.partner,
+            state.weddingId,
+            first.id,
+          );
+          const secondOperation = await updateOperation(
+            secondDatabase,
+            state.actor.partner,
+            state.weddingId,
+            second.id,
+          );
+          const outcomes = await Promise.allSettled([
+            updatePlanningRecord(firstDatabase, firstOperation, first.id, {
+              kind: "task",
+              expectedVersion: 1,
+              title: first.title,
+              description: null,
+              dueDate: null,
+              phaseId: null,
+              ownerMembershipId: null,
+              prerequisiteTaskIds: [second.id],
+              status: "not_started",
+              blockedReason: null,
+              lifecycle: "active",
+            }),
+            updatePlanningRecord(secondDatabase, secondOperation, second.id, {
+              kind: "task",
+              expectedVersion: 1,
+              title: second.title,
+              description: null,
+              dueDate: null,
+              phaseId: null,
+              ownerMembershipId: null,
+              prerequisiteTaskIds: [first.id],
+              status: "not_started",
+              blockedReason: null,
+              lifecycle: "active",
+            }),
+          ]);
+          expect(
+            outcomes.filter((outcome) => outcome.status === "fulfilled"),
+          ).toHaveLength(1);
+          expect(
+            outcomes
+              .filter((outcome) => outcome.status === "rejected")
+              .map((outcome) => outcome.reason),
+          ).toEqual([expect.objectContaining({ reason: "invalid" })]);
+        } finally {
+          await firstClient.end();
+          await secondClient.end();
+        }
+        expect(
+          await database.select().from(tables.planningTaskDependencies),
+        ).toHaveLength(1);
       },
     );
   });

@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(10);
+      expect(journal.rowCount).toBe(11);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -480,6 +480,13 @@ describe("persistent migration workflow", () => {
          VALUES ($1, $2, 'Preserved task', 'in_progress', 'active')`,
         [taskId, weddingId],
       );
+      const checklistItemId = "019a27f0-67b7-7000-8000-000000000019";
+      await runtime.query(
+        `INSERT INTO planning_task_checklist_items
+          (id, wedding_id, task_id, label, completed, position)
+         VALUES ($1, $2, $3, 'Preserved checklist item', false, 0)`,
+        [checklistItemId, weddingId, taskId],
+      );
       await runtime.query(
         `UPDATE planning_tasks
             SET lifecycle = 'archived', archived_at = now(), version = 2,
@@ -496,6 +503,20 @@ describe("persistent migration workflow", () => {
           [taskId],
         ),
       ).rejects.toThrow(/archived planning task is immutable/);
+      await expect(
+        runtime.query(
+          "DELETE FROM planning_task_checklist_items WHERE id = $1",
+          [checklistItemId],
+        ),
+      ).rejects.toThrow(/archived planning task interactions are immutable/);
+      await expect(
+        runtime.query(
+          `INSERT INTO planning_task_checklist_items
+            (id, wedding_id, task_id, label, completed, position)
+           VALUES ($1, $2, $3, 'Injected after archive', false, 1)`,
+          [randomUUID(), weddingId, taskId],
+        ),
+      ).rejects.toThrow(/archived planning task interactions are immutable/);
       const organizationId = "019a27f0-67b7-7000-8000-000000000009";
       await runtime.query(
         `INSERT INTO organizations
