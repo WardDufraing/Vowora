@@ -1445,6 +1445,34 @@ describe("task and milestone domain", () => {
             metadata: { sequence },
           })),
         );
+        await database.insert(tables.auditEvents).values([
+          {
+            eventId: createUuidV7(),
+            eventType: "planning.task_foreign_wedding_contaminant",
+            schemaVersion: 1,
+            occurredAt: new Date("2029-01-01T00:00:00.000Z"),
+            actorId: state.actor.partner,
+            weddingId: state.foreignWeddingId,
+            organizationId: null,
+            correlationId: randomUUID(),
+            subjectType: "planning_task",
+            subjectId: noisy.id,
+            metadata: {},
+          },
+          {
+            eventId: createUuidV7(),
+            eventType: "planning.task_wrong_subject_contaminant",
+            schemaVersion: 1,
+            occurredAt: new Date("2029-01-01T00:00:00.000Z"),
+            actorId: state.actor.partner,
+            weddingId: state.weddingId,
+            organizationId: null,
+            correlationId: randomUUID(),
+            subjectType: "not_a_planning_task",
+            subjectId: noisy.id,
+            metadata: {},
+          },
+        ]);
 
         const workspace = await listPlanningWorkspace(database, {
           actorId: state.actor.partner,
@@ -1456,6 +1484,12 @@ describe("task and milestone domain", () => {
           "planning.task_created",
         );
         expect(noisyView?.activity).toHaveLength(100);
+        expect(noisyView?.activity.map((event) => event.eventType)).not.toEqual(
+          expect.arrayContaining([
+            "planning.task_foreign_wedding_contaminant",
+            "planning.task_wrong_subject_contaminant",
+          ]),
+        );
         expect(
           noisyView?.activity.map((event) => event.metadata.sequence),
         ).toEqual(

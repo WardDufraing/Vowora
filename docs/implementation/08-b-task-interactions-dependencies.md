@@ -10,8 +10,8 @@ Implemented sources: Product §4.4; DEC-194–195, DEC-265–269, DEC-271–279,
 
 ## Implementation
 
-- `packages/database/src/schema.ts`, `drizzle/0010_youthful_sebastian_shaw.sql`: additive checklist, collaborator and dependency records, reminder date, same-wedding composite foreign keys, cycle prevention, and archived-parent interaction immutability.
-- `packages/database/src/planning.ts`: validated interaction reconciliation, submitted-checklist completion confirmation, wedding-local overdue calculation, serialized cycle-safe dependency writes, reminder/audit/outbox facts, scoped prerequisite visibility, and activity history.
+- `packages/database/src/schema.ts`, `drizzle/0010_youthful_sebastian_shaw.sql`: additive checklist, collaborator and dependency records, reminder date, same-wedding composite foreign keys, cycle prevention, archived-parent interaction immutability, and a tenant/subject/order-aligned activity index.
+- `packages/database/src/planning.ts`: validated interaction reconciliation, submitted-checklist completion confirmation, wedding-local overdue calculation, serialized cycle-safe dependency writes, reminder/audit/outbox facts, scoped prerequisite visibility, and bounded per-task activity history.
 - `packages/contracts/src/index.ts` and planning record route: typed request/response/OpenAPI fields and a distinct safe confirmation-required response.
 - `packages/database/src/persistent-migrations.ts`: exact least-privilege runtime grants plus trigger/function manifest verification for the new tables and guards.
 
@@ -33,4 +33,4 @@ Migration `0010_youthful_sebastian_shaw.sql` is additive. It adds three task-int
 
 ## Review and owner actions
 
-Draft PR #90 received an independent read-only review at `2132cac`. Its two medium findings (create-checklist contract mismatch and global activity-history limiting) and one low OpenAPI finding were fixed with regression coverage. A different fresh reviewer must re-check the material fixes before owner merge. No deployment, provider configuration or persistent migration is part of this task.
+Draft PR #90 received an independent read-only review at `2132cac`. Its two medium findings (create-checklist contract mismatch and global activity-history limiting) and one low OpenAPI finding were fixed with regression coverage. The fresh rereview at `829c4ae` verified those corrections and identified unbounded work inside the otherwise correct per-task activity cap; that query now uses a bounded lateral lookup backed by a matching index, with explicit tenant and subject-type contaminant tests. A different fresh reviewer must re-check this material fix before owner merge. No deployment, provider configuration or persistent migration is part of this task.

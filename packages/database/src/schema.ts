@@ -73,6 +73,13 @@ export const auditEvents = pgTable(
       table.weddingId,
       table.occurredAt,
     ),
+    index("audit_events_task_activity_idx").on(
+      table.weddingId,
+      table.subjectType,
+      table.subjectId,
+      table.occurredAt.desc(),
+      table.eventId.desc(),
+    ),
     index("audit_events_organization_occurred_idx").on(
       table.organizationId,
       table.occurredAt,

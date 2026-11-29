@@ -29,6 +29,7 @@ CREATE TABLE "planning_task_dependencies" (
 );
 --> statement-breakpoint
 ALTER TABLE "planning_tasks" ADD COLUMN "reminder_date" date;--> statement-breakpoint
+CREATE INDEX "audit_events_task_activity_idx" ON "audit_events" USING btree ("wedding_id","subject_type","subject_id","occurred_at" DESC NULLS LAST,"event_id" DESC NULLS LAST);--> statement-breakpoint
 CREATE UNIQUE INDEX "planning_tasks_wedding_id_unique_idx" ON "planning_tasks" USING btree ("wedding_id","id");--> statement-breakpoint
 ALTER TABLE "planning_task_checklist_items" ADD CONSTRAINT "planning_task_checklist_items_task_same_wedding_fk" FOREIGN KEY ("wedding_id","task_id") REFERENCES "planning_tasks"("wedding_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "planning_task_collaborators" ADD CONSTRAINT "planning_task_collaborators_task_same_wedding_fk" FOREIGN KEY ("wedding_id","task_id") REFERENCES "planning_tasks"("wedding_id","id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
