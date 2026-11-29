@@ -295,6 +295,14 @@ export const milestoneStatusSchema = z.enum([
 ]);
 const optionalTrimmedText = (maximum: number) =>
   z.string().trim().max(maximum).nullable();
+const checklistMutationSchema = z.strictObject({
+  id: z.uuidv7().nullable().default(null),
+  label: z.string().trim().min(1).max(500),
+  completed: z.boolean().default(false),
+});
+const checklistCreateSchema = checklistMutationSchema.extend({
+  id: z.null().default(null),
+});
 
 export const createPlanningRecordRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -312,8 +320,12 @@ export const createPlanningRecordRequestSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().min(1).max(200),
     description: optionalTrimmedText(10_000).default(null),
     dueDate: z.iso.date().nullable().default(null),
+    reminderDate: z.iso.date().nullable().default(null),
     phaseId: z.uuidv7().nullable().default(null),
     ownerMembershipId: z.uuidv7().nullable().default(null),
+    collaboratorMembershipIds: z.array(z.uuidv7()).max(50).default([]),
+    prerequisiteTaskIds: z.array(z.uuidv7()).max(50).default([]),
+    checklist: z.array(checklistCreateSchema).max(100).default([]),
   }),
   z.strictObject({
     kind: z.literal("milestone"),
@@ -351,8 +363,13 @@ export const updatePlanningRecordRequestSchema = z.discriminatedUnion("kind", [
     title: z.string().trim().min(1).max(200),
     description: optionalTrimmedText(10_000),
     dueDate: z.iso.date().nullable(),
+    reminderDate: z.iso.date().nullable().optional(),
     phaseId: z.uuidv7().nullable(),
     ownerMembershipId: z.uuidv7().nullable(),
+    collaboratorMembershipIds: z.array(z.uuidv7()).max(50).optional(),
+    prerequisiteTaskIds: z.array(z.uuidv7()).max(50).optional(),
+    checklist: z.array(checklistMutationSchema).max(100).optional(),
+    confirmIncompleteChecklist: z.boolean().default(false),
     status: planningTaskStatusSchema,
     blockedReason: z.string().trim().min(1).max(500).nullable(),
     lifecycle: z.enum(["active", "archived"]),
@@ -385,6 +402,8 @@ export const planningTaskSchema = z.strictObject({
   title: z.string().min(1).max(200),
   description: z.string().max(10_000).nullable(),
   dueDate: z.iso.date().nullable(),
+  reminderDate: z.iso.date().nullable(),
+  overdue: z.boolean(),
   phaseId: z.uuidv7().nullable(),
   owner: z
     .strictObject({
@@ -396,6 +415,41 @@ export const planningTaskSchema = z.strictObject({
   blockedReason: z.string().min(1).max(500).nullable(),
   lifecycle: z.enum(["active", "archived"]),
   completedAt: z.iso.datetime().nullable(),
+  checklist: z.array(
+    z.strictObject({
+      id: z.uuidv7(),
+      label: z.string().min(1).max(500),
+      completed: z.boolean(),
+      position: z.number().int().nonnegative(),
+    }),
+  ),
+  checklistProgress: z.strictObject({
+    completed: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  collaborators: z.array(
+    z.strictObject({
+      membershipId: z.uuidv7(),
+      name: z.string().min(1).max(100),
+    }),
+  ),
+  prerequisites: z.array(
+    z.strictObject({
+      taskId: z.uuidv7(),
+      title: z.string().min(1).max(200),
+      status: planningTaskStatusSchema,
+      overdue: z.boolean(),
+      unresolved: z.boolean(),
+    }),
+  ),
+  activity: z.array(
+    z.strictObject({
+      eventType: z.string().min(1).max(160),
+      occurredAt: z.iso.datetime(),
+      actorId: z.uuidv7(),
+      metadata: z.record(z.string(), z.unknown()),
+    }),
+  ),
   version: z.number().int().positive(),
   editable: z.boolean(),
 });
@@ -688,6 +742,45 @@ const problemResponse = (description: string) => ({
     },
   },
 });
+
+const planningUpdateConflictResponse = {
+  description:
+    "The planning record changed or incomplete checklist completion needs confirmation.",
+  content: {
+    "application/problem+json": {
+      schema: { $ref: "#/components/schemas/ProblemDetails" },
+      examples: {
+        optimisticConcurrency: {
+          summary: "The record changed before this update.",
+          value: {
+            type: "https://vowora.app/problems/planning-conflict",
+            title: "Planning record changed",
+            status: 409,
+            detail: "Reload the latest record before saving again.",
+            instance:
+              "/api/v1/weddings/019a1f5e-70a0-7000-8000-000000000001/planning/019a1f5e-70a0-7000-8000-000000000002",
+            code: "PLANNING_CONFLICT",
+            correlationId: "6f4f8aa8-9cb8-46d7-92f7-d70156ab40d2",
+          },
+        },
+        incompleteChecklist: {
+          summary: "Checklist completion needs explicit confirmation.",
+          value: {
+            type: "https://vowora.app/problems/planning-confirmation-required",
+            title: "Confirmation required",
+            status: 409,
+            detail:
+              "Confirm completion while checklist items remain unfinished.",
+            instance:
+              "/api/v1/weddings/019a1f5e-70a0-7000-8000-000000000001/planning/019a1f5e-70a0-7000-8000-000000000002",
+            code: "PLANNING_CONFIRMATION_REQUIRED",
+            correlationId: "6f4f8aa8-9cb8-46d7-92f7-d70156ab40d2",
+          },
+        },
+      },
+    },
+  },
+};
 
 const methodNotAllowedOperation = (operationId: string) => ({
   operationId,
@@ -2336,9 +2429,7 @@ export const openApiDocument = {
           "400": problemResponse("The planning change is invalid."),
           "401": authenticationFailure,
           "403": problemResponse("The planning record is unavailable."),
-          "409": problemResponse(
-            "The planning record changed before this update.",
-          ),
+          "409": planningUpdateConflictResponse,
         },
       },
     },

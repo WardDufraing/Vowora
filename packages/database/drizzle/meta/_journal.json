@@ -71,6 +71,13 @@
       "when": 1795338996318,
       "tag": "0009_cheerful_surge",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1795423898670,
+      "tag": "0010_youthful_sebastian_shaw",
+      "breakpoints": true
     }
   ]
 }

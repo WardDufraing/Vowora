@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   accountSessionsResponseSchema,
   apiRootResponseSchema,
+  createPlanningRecordRequestSchema,
   createWeddingRequestSchema,
   healthResponseSchema,
   openApiDocument,
@@ -205,10 +206,14 @@ describe("API contracts", () => {
       openApiDocument.paths["/api/v1/weddings/{weddingId}/planning"].post
         .responses["201"],
     ).toBeTruthy();
-    expect(
+    const planningConflict =
       openApiDocument.paths["/api/v1/weddings/{weddingId}/planning/{recordId}"]
-        .patch.responses["409"],
-    ).toBeTruthy();
+        .patch.responses["409"];
+    expect(
+      Object.values(
+        planningConflict.content["application/problem+json"].examples,
+      ).map((example) => example.value.code),
+    ).toEqual(["PLANNING_CONFLICT", "PLANNING_CONFIRMATION_REQUIRED"]);
     expect(
       openApiDocument.paths["/api/v1/auth/sign-out"].post.operationId,
     ).toBe("signOut");
@@ -274,6 +279,31 @@ describe("API contracts", () => {
     expect(JSON.parse(JSON.stringify(openApiDocument))).toEqual(
       openApiDocument,
     );
+  });
+
+  it("does not promise caller-generated checklist identifiers on task creation", () => {
+    const request = {
+      kind: "task" as const,
+      title: "Confirm venue",
+      checklist: [{ label: "Read contract", completed: false }],
+    };
+    const parsed = createPlanningRecordRequestSchema.parse(request);
+    if (parsed.kind !== "task") throw new Error("Expected task request");
+    expect(parsed.checklist).toEqual([
+      { id: null, label: "Read contract", completed: false },
+    ]);
+    expect(
+      createPlanningRecordRequestSchema.safeParse({
+        ...request,
+        checklist: [
+          {
+            id: "019a1f5e-70a0-7000-8000-000000000003",
+            label: "Read contract",
+            completed: false,
+          },
+        ],
+      }).success,
+    ).toBe(false);
   });
 
   it("mechanically links documented 404 and 405 responses to Problem Details", () => {

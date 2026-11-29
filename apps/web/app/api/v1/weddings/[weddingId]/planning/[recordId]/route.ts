@@ -76,21 +76,32 @@ export async function PATCH(
     return problemResponse(
       request,
       {
-        status: reason === "conflict" ? 409 : reason === "invalid" ? 400 : 403,
+        status:
+          reason === "conflict" || reason === "confirmation_required"
+            ? 409
+            : reason === "invalid"
+              ? 400
+              : 403,
         title:
           reason === "conflict"
             ? "Planning record changed"
-            : "Planning change failed",
+            : reason === "confirmation_required"
+              ? "Confirmation required"
+              : "Planning change failed",
         detail:
           reason === "conflict"
             ? "Reload the latest record before saving again."
-            : "The planning record could not be updated.",
+            : reason === "confirmation_required"
+              ? "Confirm completion while checklist items remain unfinished."
+              : "The planning record could not be updated.",
         code:
           reason === "conflict"
             ? "PLANNING_CONFLICT"
-            : reason === "invalid"
-              ? "PLANNING_INVALID"
-              : "ACCESS_DENIED",
+            : reason === "confirmation_required"
+              ? "PLANNING_CONFIRMATION_REQUIRED"
+              : reason === "invalid"
+                ? "PLANNING_INVALID"
+                : "ACCESS_DENIED",
       },
       correlationId,
     );

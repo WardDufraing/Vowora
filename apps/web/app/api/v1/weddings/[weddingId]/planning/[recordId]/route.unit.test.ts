@@ -2,11 +2,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { PATCH } from "./route";
 
-const { authorizeUpdate, changeRecord, safeRequest } = vi.hoisted(() => ({
-  authorizeUpdate: vi.fn(),
-  changeRecord: vi.fn(),
-  safeRequest: vi.fn(() => true),
-}));
+const { authorizeUpdate, changeRecord, planningFailureMock, safeRequest } =
+  vi.hoisted(() => ({
+    authorizeUpdate: vi.fn(),
+    changeRecord: vi.fn(),
+    planningFailureMock: vi.fn(),
+    safeRequest: vi.fn(() => true),
+  }));
 
 vi.mock("../../../../../../../lib/auth", () => ({
   getAuth: () => ({}),
@@ -20,7 +22,7 @@ vi.mock("../../../../../../../lib/env", () => ({
 vi.mock("../../../../../../../lib/planning-service", () => ({
   authorizePlanningUpdate: authorizeUpdate,
   changePlanningRecord: changeRecord,
-  planningFailure: vi.fn(),
+  planningFailure: planningFailureMock,
 }));
 
 const weddingId = "019a1f5e-70a0-7000-8000-000000000002";
@@ -76,5 +78,43 @@ describe("planning record route", () => {
     );
     expect(response.status).toBe(403);
     expect(authorizeUpdate).not.toHaveBeenCalled();
+  });
+
+  it("returns a distinct confirmation response for unfinished checklist completion", async () => {
+    authorizeUpdate.mockResolvedValue({
+      authorized: true,
+      operation: { resourceId: recordId },
+    });
+    changeRecord.mockRejectedValue(new Error("confirmation required"));
+    planningFailureMock.mockReturnValue("confirmation_required");
+    const response = await PATCH(
+      new Request("https://app.example.test", {
+        method: "PATCH",
+        body: JSON.stringify({
+          kind: "task",
+          expectedVersion: 1,
+          title: "Confirm venue",
+          description: null,
+          dueDate: null,
+          phaseId: null,
+          ownerMembershipId: null,
+          checklist: [
+            {
+              id: recordId,
+              label: "Call venue",
+              completed: false,
+            },
+          ],
+          status: "complete",
+          blockedReason: null,
+          lifecycle: "active",
+        }),
+      }),
+      { params: Promise.resolve({ weddingId, recordId }) },
+    );
+    expect(response.status).toBe(409);
+    await expect(response.json()).resolves.toMatchObject({
+      code: "PLANNING_CONFIRMATION_REQUIRED",
+    });
   });
 });
