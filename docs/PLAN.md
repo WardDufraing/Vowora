@@ -48,8 +48,8 @@
 | 07-b | Wedding planner assignment and fallback | 07-a | Done | [Brief](steps/07-b.md) |
 | 07-c | Planner handover and private notes | 07-b | In review | [Brief](steps/07-c.md) |
 | 08-a | Task and milestone domain | 07-c | Done | [Brief](steps/08-a.md) |
-| 08-b | Task interactions and dependencies | 08-a | In review | [Brief](steps/08-b.md) |
-| 08-c | Timeline views and reusable templates | 08-b | Not started | [Brief](steps/08-c.md) |
+| 08-b | Task interactions and dependencies | 08-a | Done (owner review waiver) | [Brief](steps/08-b.md) |
+| 08-c | Timeline views and reusable templates | 08-b | Blocked (starter catalog approval) | [Brief](steps/08-c.md) |
 | 09-a | Contact records and visibility | 08-c | Not started | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a | Not started | [Brief](steps/09-b.md) |
 | 09-c | Contact screens and permission tests | 09-b | Not started | [Brief](steps/09-c.md) |
@@ -97,7 +97,9 @@
 At every task boundary verify authorization, cross-tenant isolation, applicable record privacy, correct money/date semantics, accessibility, localization and test coverage. Complex integrations (reports, financial allocation, scheduled notifications, offline access and lifecycle deletion) require cross-module regression tests. Launch additionally requires ARCH-146–150 gates and approved recovery objectives.
 
 ## Progress log
-Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task. Do not mark work complete based solely on code presence.
+Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-11-29 — Owner waived further review of the final 08-b fix and authorized merge of [PR #90](https://github.com/WardDufraing/Vowora/pull/90), integrated as `da9f3c6`. The final bounded-query fix did not receive independent re-review. 08-c started from that commit on `feat/08-c-timeline-templates`. Do not mark work complete based solely on code presence.
 
 - 2026-11-22 — Task 08-a implements the permission-aware task/milestone core on `feat/08-a-task-milestone-domain`: separate wedding-scoped phase records, task/milestone creation and optimistic updates, assignment, manual status/completion/reopen, immutable archive/trash restore, custom milestone-phase trash/restore, signed scope-bound cursor REST/OpenAPI contracts, distinct audit/outbox facts, exact tenant-bound foreign keys, runtime lifecycle guards/least-privilege manifest updates, and real unresolved planner-exit responsibility counts. Additive migration `0009_cheerful_surge.sql` was authored and verified only on disposable PostgreSQL 17. Focused route tests, 384 unit/component tests, 46 database integration tests, the 9-case persistent-workflow suite, migration check/drift/safety, lint/types/build and 57 Chromium checks remain recorded in [the 08-a handoff](implementation/08-a-task-milestone-domain.md). Initial review blocked head `45603fd`; a first corrected-head review verified those fixes and then found a nested phase/milestone lifecycle-trigger conflict. The guard and both trash-ordering regressions are corrected; different fresh final review found no remaining blocking, high or material-medium code findings at `cf75c5d` and confirmed that conclusion for exact executable head `7b8d23a`. All hosted checks pass on that executable head. Dashboard presentation, checklists, collaborators, dependencies, reminders, timeline views and starter templates remain with their planned downstream tasks; no persistent migration, provider change or deployment was performed. Draft [PR #84](https://github.com/WardDufraing/Vowora/pull/84) is at the owner merge gate.
 

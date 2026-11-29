@@ -305,6 +305,7 @@ const checklistCreateSchema = checklistMutationSchema.extend({
 });
 
 export const createPlanningRecordRequestSchema = z.discriminatedUnion("kind", [
+  z.strictObject({ kind: z.literal("apply_starter_plan") }),
   z.strictObject({
     kind: z.literal("task_phase"),
     name: z.string().trim().min(1).max(80),
@@ -344,6 +345,30 @@ export const planningCollectionQuerySchema = z.strictObject({
 
 export const updatePlanningRecordRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
+    kind: z.literal("apply_suggested_date"),
+    expectedVersion: z.number().int().positive(),
+    expectedWeddingDate: z.iso.date(),
+    suggestedDate: z.iso.date(),
+  }),
+  z.strictObject({
+    kind: z.literal("milestone_task_link"),
+    taskId: z.uuidv7(),
+    linked: z.boolean(),
+    expectedVersion: z.number().int().positive(),
+  }),
+  z.strictObject({
+    kind: z.literal("order_day"),
+    day: z.iso.date(),
+    expectedVersion: z.number().int().nonnegative(),
+    recordIds: z.array(z.uuidv7()).min(2).max(10000),
+  }),
+  z.strictObject({
+    kind: z.literal("request_permanent_deletion"),
+    target: z.enum(["milestone", "milestone_phase"]),
+    expectedVersion: z.number().int().positive(),
+    confirmed: z.literal(true),
+  }),
+  z.strictObject({
     kind: z.literal("task_phase"),
     expectedVersion: z.number().int().positive(),
     name: z.string().trim().min(1).max(80),
@@ -355,6 +380,7 @@ export const updatePlanningRecordRequestSchema = z.discriminatedUnion("kind", [
     name: z.string().trim().min(1).max(80),
     position: z.number().int().nonnegative(),
     hidden: z.boolean(),
+    confirmedAssignmentCount: z.number().int().nonnegative().optional(),
     lifecycle: z.enum(["active", "trashed"]),
   }),
   z.strictObject({
@@ -486,6 +512,26 @@ export const planningWorkspaceResponseSchema = z.strictObject({
 });
 export const planningRecordResponseSchema = z.strictObject({
   data: z.union([
+    z.strictObject({
+      recordType: z.literal("starter_plan"),
+      id: z.uuidv7(),
+      created: z.number().int().nonnegative(),
+    }),
+    z.strictObject({
+      recordType: z.literal("suggested_date"),
+      id: z.uuidv7(),
+      version: z.number().int().positive(),
+    }),
+    z.strictObject({
+      recordType: z.literal("day_order"),
+      id: z.uuidv7(),
+      version: z.number().int().positive(),
+    }),
+    z.strictObject({
+      recordType: z.literal("deletion_request"),
+      id: z.uuidv7(),
+      version: z.number().int().positive(),
+    }),
     taskPhaseSchema.extend({ recordType: z.literal("task_phase") }),
     milestonePhaseSchema.extend({ recordType: z.literal("milestone_phase") }),
     planningTaskSchema.extend({ recordType: z.literal("task") }),

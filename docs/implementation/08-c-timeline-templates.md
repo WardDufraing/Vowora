@@ -1,0 +1,42 @@
+# 08-c — Timeline views and reusable templates
+
+Branch `feat/08-c-timeline-templates` starts at integrated main `da9f3c6`. The owner waived the final independent re-review for 08-b PR #90 and authorized its merge. Its last bounded-query change was not independently re-reviewed. The waiver is specific to #90.
+
+## Scope
+
+The authenticated Timeline destination combines milestone and task dates in wedding-local time. The chronological view supports title search, date/owner/status/type filters, separate multi-select task and milestone phases, a contextual calendar date selector, undated items, collapsed Past and Completed sections, and shared same-day ordering with keyboard and drag controls. Milestone details display accessible linked tasks and timeline editors can manage links. Labels and confirmation flows cover EN/NL/FR/DE.
+
+The planning database adapter checks membership and record permissions and reads a consistent snapshot. Scoped members receive their assigned tasks only. Existing CSRF-protected REST/OpenAPI mutation contracts handle same-day ordering, milestone links, applying the starter plan, reviewing suggested dates and requesting permanent deletion. Phase trash checks the previewed count against the actual assignment changes inside its transaction. Early deletion of a trashed milestone or custom phase requires explicit confirmation, current record version and an unexpired thirty-day trash window. A unique receipt, audit fact and outbox request commit together. Lifecycle task 20-a must revalidate tenant, target, version and trash generation before executing a request. The UI reports a requested deletion.
+
+Wedding creation initializes the seven approved milestone topics. Versioned template receipts prevent duplicates, resurrection and rewriting customized records. Tasks can be undated. Milestones are drafted until a wedding date exists. Changing a wedding date preserves existing record dates and offers explicit per-record date previews and resets. The implementation supports repeat application in an authorized workspace. Organization authoring and publishing belong to 18-c, dashboard cards to 17-a, and final deletion to 20-a.
+
+## Product decision awaiting owner input
+
+DEC-193 explicitly leaves default plan contents to product design. DEC-620–623 specify concise checkpoints and typical lead times. ONB-003 approves automatic starter tasks. These passages give no concrete task/milestone titles or calendar offsets. The production entry list is empty pending approval. Synthetic test templates exercise the mechanism. **Keep the PR in draft.** Suggested decision for owner review, with signed calendar days relative to the wedding:
+
+| Kind | Suggested title | Offset |
+| --- | --- | ---: |
+| Task | Shortlist venues | −365 |
+| Task | Draft the guest list | −180 |
+| Task | Prepare invitations | −90 |
+| Milestone | Venue confirmed | −270 |
+| Milestone | Guest list confirmed | −120 |
+| Milestone | Final arrangements reviewed | −14 |
+
+## Traceability
+
+Product §4.4, DEC-193, DEC-270, DEC-282 (dashboard projection only), DEC-548–565, DEC-569–571, DEC-584–585, DEC-593–607, DEC-614–626, ONB-003. DEC-628–646 dashboard presentation remains with 17-a. ARCH-026 covers version-bound edits. ARCH-039 covers the atomic outbox. UI-029/030 govern adaptive chronological lists and contextual calendar selection.
+
+## Migration and rollback
+
+The additive 0011 migration introduces wedding-scoped day order, immutable deletion-request receipts, starter provenance, and milestone/task links with composite same-wedding keys. Runtime grants are recorded in the migration manifest. A separate migration agent owns all persistent applies and verification. Roll back application code while retaining the additive tables. Destructive database rollback requires owner approval. No deployment or provider configuration is included.
+
+## Verification
+
+All database executions target locally created disposable PostgreSQL 17 databases. Implementation and review credit attribution are unavailable. Exact final checks and independent review are tracked in the PR and brief.
+
+- Workspace `vitest run`: 391/391 unit/component tests. The timeline includes Dutch calendar entry and explicit deletion/phase-count confirmation coverage.
+- `vitest run --config vitest.integration.config.ts` in database: 53/53, including two-connection starter application, custom date preservation, same-wedding links, scope-filtered reads, stale day ordering, exact phase counts and idempotent lifecycle handoff. In web: 2 passed, 2 Redis-dependent cases skipped without the optional Redis test URL.
+- `vitest run --config vitest.persistent.config.ts`: 9/9 using another disposable local PostgreSQL database. Drizzle check, schema drift, migration safety (12 files), and the exact grants manifest passed.
+- `turbo run lint --force`: 6/6. `turbo run typecheck --force`: 8/8. `tsc -p tsconfig.test.json --noEmit` passed. `turbo run build --force`: 5/5. Policy/tooling/workspace tests: 38/38. Production HTTP smoke: 1/1.
+- Production-build Chromium suite: product 33/33 (including a Dutch keyboard and axe test at 360 and 1280 pixels); marketing 26/26. Local automation used the existing workspace pnpm command shim and system Chromium.

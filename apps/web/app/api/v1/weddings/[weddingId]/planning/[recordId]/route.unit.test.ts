@@ -80,6 +80,25 @@ describe("planning record route", () => {
     expect(authorizeUpdate).not.toHaveBeenCalled();
   });
 
+  it.each([false, undefined])(
+    "rejects permanent deletion without affirmative confirmation",
+    async (confirmed) => {
+      const response = await PATCH(
+        new Request("https://app.example.test", {
+          method: "PATCH",
+          body: JSON.stringify({
+            kind: "request_permanent_deletion",
+            target: "milestone",
+            confirmed,
+            expectedVersion: 1,
+          }),
+        }),
+        { params: Promise.resolve({ weddingId, recordId }) },
+      );
+      expect(response.status).toBe(400);
+      expect(authorizeUpdate).not.toHaveBeenCalled();
+    },
+  );
   it("returns a distinct confirmation response for unfinished checklist completion", async () => {
     authorizeUpdate.mockResolvedValue({
       authorized: true,

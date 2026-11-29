@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(11);
+      expect(journal.rowCount).toBe(12);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;

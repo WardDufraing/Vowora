@@ -6,6 +6,7 @@ import {
   createPlanningRecord,
   DatabaseWeddingAuthorizationState,
   listPlanningWorkspace,
+  readPlanningTimeline,
   PlanningUnavailableError,
   updatePlanningRecord,
 } from "@vowora/database";
@@ -156,4 +157,11 @@ export function changePlanningRecord(
 
 export function planningFailure(error: unknown) {
   return error instanceof PlanningUnavailableError ? error.reason : undefined;
+}
+
+export function loadPlanningTimeline(input: {
+  actorId: string;
+  weddingId: string;
+}) {
+  return readPlanningTimeline(getRuntimeDatabase().database, input);
 }

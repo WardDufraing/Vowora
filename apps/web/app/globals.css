@@ -1339,3 +1339,71 @@ body:has(.app-shell) .app-preferences {
     outline: 2px solid Highlight;
   }
 }
+
+.planning-timeline {
+  max-width: 72rem;
+  display: grid;
+  gap: 1rem;
+  overflow-wrap: anywhere;
+}
+.planning-timeline summary {
+  cursor: pointer;
+  padding-block: 0.55rem;
+}
+.planning-timeline button,
+.planning-timeline select,
+.planning-timeline input {
+  max-width: 100%;
+  min-height: 2.75rem;
+}
+.planning-timeline fieldset {
+  min-width: 0;
+}
+.planning-timeline__filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  align-items: start;
+  gap: 1rem;
+}
+.planning-timeline__filters > label {
+  display: grid;
+  gap: 0.35rem;
+}
+.planning-timeline__filters fieldset label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.planning-timeline__rows {
+  padding-inline-start: 1.5rem;
+}
+.planning-timeline__rows li {
+  padding-block: 0.5rem;
+}
+.planning-timeline__rows summary span,
+.planning-timeline__rows li > strong {
+  display: block;
+}
+.planning-timeline__actions {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.planning-timeline__overlay {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.45);
+  z-index: 20;
+}
+.planning-timeline__dialog {
+  position: fixed;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: min(90vw, 32rem);
+  padding: 1.5rem;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  border-radius: 0.5rem;
+  z-index: 21;
+}

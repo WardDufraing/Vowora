@@ -38,6 +38,10 @@ const plannerPrivateTables = [
   "organization_private_notes",
 ] as const;
 const planningTables = [
+  "planning_deletion_requests",
+  "milestone_task_links",
+  "timeline_day_orders",
+  "planning_starter_entries",
   "task_phases",
   "milestone_phases",
   "planning_tasks",
@@ -47,6 +51,7 @@ const planningTables = [
   "planning_task_dependencies",
 ] as const;
 const planningInteractionTables = [
+  "milestone_task_links",
   "planning_task_checklist_items",
   "planning_task_collaborators",
   "planning_task_dependencies",
@@ -280,6 +285,8 @@ function expectedColumnPrivileges(
   }
   if ((planningTables as readonly string[]).includes(tableName)) {
     const mutable: Readonly<Record<string, readonly string[]>> = {
+      timeline_day_orders: ["record_ids", "version"],
+      planning_starter_entries: ["suggested_date", "custom_date"],
       task_phases: ["name", "position", "version", "updated_at"],
       milestone_phases: [
         "name",
@@ -586,6 +593,12 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT UPDATE ("title", "body", "status", "archived_at", "updated_at") ON TABLE "organization_private_notes" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("record_ids", "version") ON TABLE "timeline_day_orders" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("suggested_date", "custom_date") ON TABLE "planning_starter_entries" TO ${role}`,
     );
     await client.query(
       `GRANT UPDATE ("name", "position", "version", "updated_at") ON TABLE "task_phases" TO ${role}`,
@@ -1053,7 +1066,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 26) {
+  if (allApplicationTables.length !== 30) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

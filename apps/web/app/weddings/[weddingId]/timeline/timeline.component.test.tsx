@@ -1,0 +1,157 @@
+import "@testing-library/jest-dom/vitest";
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ComponentProps } from "react";
+
+import { Timeline } from "./timeline";
+vi.mock("next/navigation", () => ({ useRouter: () => ({ refresh: vi.fn() }) }));
+type Data = ComponentProps<typeof Timeline>["data"];
+const id = "019a1f5e-70a0-7000-8000-000000000001";
+const row = {
+  id,
+  title: "Book venue",
+  date: "2028-03-01",
+  status: "not_started" as const,
+  owner: null,
+  ownerId: null,
+  description: null,
+  phaseId: "p",
+  phase: "Booking",
+  version: 1,
+  suggestion: null,
+  linkedTasks: [],
+};
+const data: Data = {
+  today: "2028-03-01",
+  weddingDate: null,
+  canEdit: true,
+  dayVersions: {},
+  canApplyStarter: false,
+  draftMilestones: [],
+  items: [
+    { ...row, kind: "task" },
+    {
+      ...row,
+      id: "2",
+      kind: "milestone",
+      title: "Venue confirmed",
+      phaseId: "m",
+      phase: "Venue",
+    },
+    {
+      ...row,
+      id: "3",
+      kind: "task",
+      phaseId: null,
+      date: null,
+      title: "Undated work",
+    },
+    { ...row, id: "4", kind: "task", date: "2028-02-01", title: "Past work" },
+    {
+      ...row,
+      id: "5",
+      kind: "task",
+      date: null,
+      status: "complete",
+      title: "Completed work",
+    },
+  ],
+  phases: [
+    {
+      id: "m",
+      name: "Venue",
+      kind: "custom",
+      status: "active",
+      position: 0,
+      version: 2,
+      assignedCount: 1,
+      canRequest: false,
+    },
+    {
+      id: "old",
+      name: "Former phase",
+      kind: "custom",
+      status: "trashed",
+      position: 1,
+      version: 2,
+      assignedCount: 0,
+      canRequest: true,
+    },
+  ],
+  trashedMilestones: [
+    { id: "trashed", title: "Removed milestone", version: 3, canRequest: true },
+  ],
+};
+afterEach(() => vi.unstubAllGlobals());
+describe("chronological wedding timeline", () => {
+  it("keeps past and completed sections collapsed, combines phase filters and supports date entry", async () => {
+    const user = userEvent.setup();
+    render(<Timeline data={data} weddingId={id} locale="en" />);
+    expect(screen.getByText("Past (1)").closest("details")).not.toHaveAttribute(
+      "open",
+    );
+    expect(
+      screen.getByText("Completed tasks (1)").closest("details"),
+    ).not.toHaveAttribute("open");
+    expect(
+      screen.getByText("Undated work", { selector: "strong" }),
+    ).toBeVisible();
+    await user.click(screen.getByText("Filters"));
+    await user.click(screen.getByLabelText("Booking"));
+    expect(screen.queryByText("Venue confirmed")).not.toBeInTheDocument();
+    await user.click(
+      within(
+        screen.getByRole("group", { name: "Milestone phase" }),
+      ).getByLabelText("Venue"),
+    );
+    expect(screen.getByText("Venue confirmed")).toBeVisible();
+    await user.type(screen.getByLabelText("Calendar date"), "2028-04-01");
+    expect(screen.getByText("No items match.")).toBeVisible();
+  });
+  it("requires an explicit accessible confirmation before queuing early deletion", async () => {
+    const user = userEvent.setup(),
+      fetch = vi.fn().mockResolvedValue({ ok: true });
+    vi.stubGlobal("fetch", fetch);
+    render(<Timeline data={data} weddingId={id} locale="en" />);
+    await user.click(screen.getByText("Trash"));
+    const open = screen.getAllByRole("button", {
+      name: "Request permanent deletion",
+    })[0]!;
+    await user.click(open);
+    let dialog = screen.getByRole("dialog", { name: "Removed milestone" });
+    expect(dialog).toHaveTextContent("Linked tasks are kept");
+    await user.keyboard("{Escape}");
+    expect(fetch).not.toHaveBeenCalled();
+    await user.click(open);
+    dialog = screen.getByRole("dialog", { name: "Removed milestone" });
+    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+      kind: "request_permanent_deletion",
+      target: "milestone",
+      expectedVersion: 3,
+      confirmed: true,
+    });
+    expect(await screen.findByText("Deletion requested.")).toBeVisible();
+  });
+  it("previews the exact phase and assignment count before trashing", async () => {
+    const user = userEvent.setup(),
+      fetch = vi.fn().mockResolvedValue({ ok: false });
+    vi.stubGlobal("fetch", fetch);
+    render(<Timeline data={data} weddingId={id} locale="de" />);
+    await user.click(screen.getByText("Meilensteinphasen"));
+    await user.click(
+      screen.getByRole("button", {
+        name: "Phase in den Papierkorb verschieben",
+      }),
+    );
+    const dialog = screen.getByRole("dialog", { name: "Venue" });
+    expect(dialog).toHaveTextContent(
+      "Meilensteine, deren Phasenzuordnung entfällt · 1",
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "Bestätigen" }),
+    );
+    expect(await within(dialog).findByRole("alert")).toBeVisible();
+  });
+});
