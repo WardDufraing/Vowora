@@ -300,6 +300,9 @@ const checklistMutationSchema = z.strictObject({
   label: z.string().trim().min(1).max(500),
   completed: z.boolean().default(false),
 });
+const checklistCreateSchema = checklistMutationSchema.extend({
+  id: z.null().default(null),
+});
 
 export const createPlanningRecordRequestSchema = z.discriminatedUnion("kind", [
   z.strictObject({
@@ -322,7 +325,7 @@ export const createPlanningRecordRequestSchema = z.discriminatedUnion("kind", [
     ownerMembershipId: z.uuidv7().nullable().default(null),
     collaboratorMembershipIds: z.array(z.uuidv7()).max(50).default([]),
     prerequisiteTaskIds: z.array(z.uuidv7()).max(50).default([]),
-    checklist: z.array(checklistMutationSchema).max(100).default([]),
+    checklist: z.array(checklistCreateSchema).max(100).default([]),
   }),
   z.strictObject({
     kind: z.literal("milestone"),
@@ -739,6 +742,45 @@ const problemResponse = (description: string) => ({
     },
   },
 });
+
+const planningUpdateConflictResponse = {
+  description:
+    "The planning record changed or incomplete checklist completion needs confirmation.",
+  content: {
+    "application/problem+json": {
+      schema: { $ref: "#/components/schemas/ProblemDetails" },
+      examples: {
+        optimisticConcurrency: {
+          summary: "The record changed before this update.",
+          value: {
+            type: "https://vowora.app/problems/planning-conflict",
+            title: "Planning record changed",
+            status: 409,
+            detail: "Reload the latest record before saving again.",
+            instance:
+              "/api/v1/weddings/019a1f5e-70a0-7000-8000-000000000001/planning/019a1f5e-70a0-7000-8000-000000000002",
+            code: "PLANNING_CONFLICT",
+            correlationId: "6f4f8aa8-9cb8-46d7-92f7-d70156ab40d2",
+          },
+        },
+        incompleteChecklist: {
+          summary: "Checklist completion needs explicit confirmation.",
+          value: {
+            type: "https://vowora.app/problems/planning-confirmation-required",
+            title: "Confirmation required",
+            status: 409,
+            detail:
+              "Confirm completion while checklist items remain unfinished.",
+            instance:
+              "/api/v1/weddings/019a1f5e-70a0-7000-8000-000000000001/planning/019a1f5e-70a0-7000-8000-000000000002",
+            code: "PLANNING_CONFIRMATION_REQUIRED",
+            correlationId: "6f4f8aa8-9cb8-46d7-92f7-d70156ab40d2",
+          },
+        },
+      },
+    },
+  },
+};
 
 const methodNotAllowedOperation = (operationId: string) => ({
   operationId,
@@ -2387,9 +2429,7 @@ export const openApiDocument = {
           "400": problemResponse("The planning change is invalid."),
           "401": authenticationFailure,
           "403": problemResponse("The planning record is unavailable."),
-          "409": problemResponse(
-            "The planning record changed before this update.",
-          ),
+          "409": planningUpdateConflictResponse,
         },
       },
     },

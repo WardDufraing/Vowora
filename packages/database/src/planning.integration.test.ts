@@ -1153,6 +1153,31 @@ describe("task and milestone domain", () => {
         );
         if (prerequisite.recordType !== "task")
           throw new Error("Expected task");
+        await expect(
+          createPlanningRecord(
+            database,
+            await createOperation(
+              database,
+              state.actor.partner,
+              state.weddingId,
+            ),
+            {
+              kind: "task",
+              title: "Reject caller-owned checklist identity",
+              description: null,
+              dueDate: null,
+              phaseId: null,
+              ownerMembershipId: null,
+              checklist: [
+                {
+                  id: createUuidV7(),
+                  label: "Invalid identity",
+                  completed: false,
+                },
+              ],
+            },
+          ),
+        ).rejects.toMatchObject({ reason: "invalid" });
         const dependent = await createPlanningRecord(
           database,
           await createOperation(database, state.actor.partner, state.weddingId),
@@ -1366,6 +1391,80 @@ describe("task and milestone domain", () => {
             .delete(tables.planningTaskChecklistItems)
             .where(eq(tables.planningTaskChecklistItems.taskId, dependent.id)),
         ).rejects.toMatchObject({ cause: { code: "23514" } });
+      },
+    );
+  });
+
+  it("caps activity history independently per task with stable ordering", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `planning-activity-${randomUUID()}`,
+      async ({ client }) => {
+        const database = createTestDatabase(client);
+        const state = await seed(database);
+        const quiet = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Quiet task",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        const noisy = await createPlanningRecord(
+          database,
+          await createOperation(database, state.actor.partner, state.weddingId),
+          {
+            kind: "task",
+            title: "Noisy task",
+            description: null,
+            dueDate: null,
+            phaseId: null,
+            ownerMembershipId: null,
+          },
+        );
+        if (quiet.recordType !== "task" || noisy.recordType !== "task")
+          throw new Error("Expected tasks");
+        const occurredAt = new Date("2028-01-01T00:00:00.000Z");
+        const eventIds = Array.from({ length: 200 }, () => createUuidV7());
+        await database.insert(tables.auditEvents).values(
+          eventIds.map((eventId, sequence) => ({
+            eventId,
+            eventType: "planning.task_test_activity",
+            schemaVersion: 1,
+            occurredAt,
+            actorId: state.actor.partner,
+            weddingId: state.weddingId,
+            organizationId: null,
+            correlationId: randomUUID(),
+            subjectType: "planning_task",
+            subjectId: noisy.id,
+            metadata: { sequence },
+          })),
+        );
+
+        const workspace = await listPlanningWorkspace(database, {
+          actorId: state.actor.partner,
+          weddingId: state.weddingId,
+        });
+        const quietView = workspace.tasks.find((task) => task.id === quiet.id);
+        const noisyView = workspace.tasks.find((task) => task.id === noisy.id);
+        expect(quietView?.activity.map((event) => event.eventType)).toContain(
+          "planning.task_created",
+        );
+        expect(noisyView?.activity).toHaveLength(100);
+        expect(
+          noisyView?.activity.map((event) => event.metadata.sequence),
+        ).toEqual(
+          eventIds
+            .map((eventId, sequence) => ({ eventId, sequence }))
+            .sort((left, right) => right.eventId.localeCompare(left.eventId))
+            .slice(0, 100)
+            .map(({ sequence }) => sequence),
+        );
       },
     );
   });

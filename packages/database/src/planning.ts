@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNull, lte, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 import {
@@ -231,6 +231,27 @@ async function loadTaskDetails<HKT extends PgQueryResultHKT>(
       activity: [],
     });
   if (taskIds.length === 0) return result;
+  const rankedActivity = database
+    .select({
+      subjectId: auditEvents.subjectId,
+      eventId: auditEvents.eventId,
+      eventType: auditEvents.eventType,
+      occurredAt: auditEvents.occurredAt,
+      actorId: auditEvents.actorId,
+      metadata: auditEvents.metadata,
+      rank: sql<number>`row_number() over (partition by ${auditEvents.subjectId} order by ${auditEvents.occurredAt} desc, ${auditEvents.eventId} desc)`.as(
+        "activity_rank",
+      ),
+    })
+    .from(auditEvents)
+    .where(
+      and(
+        eq(auditEvents.weddingId, weddingId),
+        eq(auditEvents.subjectType, "planning_task"),
+        inArray(auditEvents.subjectId, taskIds),
+      ),
+    )
+    .as("ranked_task_activity");
   const [checklist, collaborators, dependencies, activity] = await Promise.all([
     database
       .select()
@@ -278,22 +299,19 @@ async function loadTaskDetails<HKT extends PgQueryResultHKT>(
       ),
     database
       .select({
-        subjectId: auditEvents.subjectId,
-        eventType: auditEvents.eventType,
-        occurredAt: auditEvents.occurredAt,
-        actorId: auditEvents.actorId,
-        metadata: auditEvents.metadata,
+        subjectId: rankedActivity.subjectId,
+        eventType: rankedActivity.eventType,
+        occurredAt: rankedActivity.occurredAt,
+        actorId: rankedActivity.actorId,
+        metadata: rankedActivity.metadata,
       })
-      .from(auditEvents)
-      .where(
-        and(
-          eq(auditEvents.weddingId, weddingId),
-          eq(auditEvents.subjectType, "planning_task"),
-          inArray(auditEvents.subjectId, taskIds),
-        ),
-      )
-      .orderBy(desc(auditEvents.occurredAt))
-      .limit(Math.min(taskIds.length * 100, 5_000)),
+      .from(rankedActivity)
+      .where(lte(rankedActivity.rank, 100))
+      .orderBy(
+        asc(rankedActivity.subjectId),
+        desc(rankedActivity.occurredAt),
+        desc(rankedActivity.eventId),
+      ),
   ]);
   const prerequisiteIds = [
     ...new Set(dependencies.map((item) => item.prerequisiteTaskId)),

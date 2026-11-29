@@ -19,9 +19,9 @@ Implemented sources: Product §4.4; DEC-194–195, DEC-265–269, DEC-271–279,
 
 All PostgreSQL checks used disposable local PostgreSQL 17 databases ending in `_test`. No persistent environment was accessed.
 
-- Unit/component: 385/385 passed; focused planning routes: 7/7 passed.
-- Planning PostgreSQL integration: 12/12 passed, including assigned-scope privacy, submitted checklist confirmation, raw archived-child denial, sequential cycles, and concurrent opposite-edge serialization.
-- Full database integration: 49/49 passed.
+- Unit/component: 386/386 passed; focused planning routes: 7/7 passed.
+- Planning PostgreSQL integration: 13/13 passed, including assigned-scope privacy, submitted checklist confirmation, raw archived-child denial, sequential cycles, concurrent opposite-edge serialization, and independently capped activity history.
+- Full database integration: 50/50 passed.
 - Persistent migration workflow: 9/9 passed on a separate disposable database, including exact grants, raw-role guards and manifest drift detection.
 - Workspace lint and typecheck passed; policy/quality 22/22 and boundaries/tooling 16/16 passed using a private command shim because the restored cloud `node_modules` records a deleted temporary pnpm store.
 - Uncached production build passed 5/5 tasks; production smoke passed 1/1; product Chromium passed 31/31 and marketing Chromium passed 26/26.
@@ -33,4 +33,4 @@ Migration `0010_youthful_sebastian_shaw.sql` is additive. It adds three task-int
 
 ## Review and owner actions
 
-Draft PR and exact reviewed commit are recorded after publication. Fresh independent review is required before owner merge. No deployment, provider configuration or persistent migration is part of this task.
+Draft PR #90 received an independent read-only review at `2132cac`. Its two medium findings (create-checklist contract mismatch and global activity-history limiting) and one low OpenAPI finding were fixed with regression coverage. A different fresh reviewer must re-check the material fixes before owner merge. No deployment, provider configuration or persistent migration is part of this task.
