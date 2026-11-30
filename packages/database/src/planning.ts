@@ -38,6 +38,8 @@ import {
 import {
   materializeStarterPlan,
   starterCatalog,
+  starterLabel,
+  type PlanningLocale,
   suggestedPlanningDate,
 } from "./planning-templates.js";
 import { createUuidV7 } from "./uuid.js";
@@ -2179,10 +2181,10 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
 
 export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
   database: PlanningDatabase<HKT>,
-  input: { actorId: string; weddingId: string },
+  input: { actorId: string; weddingId: string; locale?: PlanningLocale },
   now = new Date(),
 ) {
-  const { actorId, weddingId } = input;
+  const { actorId, weddingId, locale = "en" } = input;
   return database.transaction(
     async (session) => {
       const loaded = await new DatabaseWeddingAuthorizationState(
@@ -2284,14 +2286,37 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
             .where(eq(milestonePhases.weddingId, weddingId))
             .orderBy(asc(milestonePhases.position), asc(milestonePhases.name))
         : [];
-      const provenance = workspace
-        ? await session
-            .select()
-            .from(planningStarterEntries)
-            .where(eq(planningStarterEntries.weddingId, weddingId))
-        : [];
+      // Assigned-only viewers need provenance for exactly the tasks returned
+      // above (including localization), never the wedding-wide template set.
+      const provenance =
+        workspace || tasks.length
+          ? await session
+              .select()
+              .from(planningStarterEntries)
+              .where(
+                and(
+                  eq(planningStarterEntries.weddingId, weddingId),
+                  workspace
+                    ? undefined
+                    : inArray(
+                        planningStarterEntries.recordId,
+                        tasks.map((task) => task.id),
+                      ),
+                ),
+              )
+          : [];
       const entriesById = new Map(
         provenance.map((entry) => [entry.recordId, entry]),
+      );
+      const titleFor = (id: string, title: string) =>
+        starterLabel(title, entriesById.get(id)?.entryKey, locale);
+      const phaseLabels = new Map(
+        phases.map((phase) => [
+          phase.id,
+          phase.kind === "suggested"
+            ? titleFor(phase.id, phase.name)
+            : phase.name,
+        ]),
       );
       const suggestion = (id: string) => {
         const entry = entriesById.get(id);
@@ -2328,7 +2353,10 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
       const links = new Map<string, Array<{ id: string; title: string }>>();
       for (const link of linkRows) {
         const records = links.get(link.milestoneId) ?? [];
-        records.push({ id: link.taskId, title: link.title });
+        records.push({
+          id: link.taskId,
+          title: titleFor(link.taskId, link.title),
+        });
         links.set(link.milestoneId, records);
       }
       const dayOrders = await session
@@ -2388,17 +2416,17 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
                     entry.kind === "milestone" &&
                     !provenance.some((row) => row.entryKey === entry.key),
                 )
-                .map((entry) => entry.title)
+                .map((entry) => starterLabel(entry.title, entry.key, locale))
             : [],
         items: active.map((row) => ({
           id: row.id,
           kind: row.kind,
-          title: row.title,
+          title: titleFor(row.id, row.title),
           description: row.description,
           date: row.date,
           status: row.status as PlanningTaskStatus,
           phaseId: row.phaseId,
-          phase: row.phase,
+          phase: (row.phaseId && phaseLabels.get(row.phaseId)) ?? row.phase,
           owner: row.owner,
           ownerId: row.ownerId,
           suggestion: suggestion(row.id),
@@ -2412,7 +2440,7 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
           .filter((row) => row.status !== "trashed" || canEdit)
           .map((row) => ({
             id: row.id,
-            name: row.name,
+            name: phaseLabels.get(row.id) ?? row.name,
             kind: row.kind,
             status: row.status,
             position: row.position,
@@ -2425,7 +2453,7 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
               .filter((row) => row.lifecycle === "trashed")
               .map((row) => ({
                 id: row.id,
-                title: row.title,
+                title: titleFor(row.id, row.title),
                 version: row.version,
                 canRequest: canRequest(row.trashedAt),
               }))

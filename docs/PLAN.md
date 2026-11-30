@@ -49,7 +49,7 @@
 | 07-c | Planner handover and private notes | 07-b | In review | [Brief](steps/07-c.md) |
 | 08-a | Task and milestone domain | 07-c | Done | [Brief](steps/08-a.md) |
 | 08-b | Task interactions and dependencies | 08-a | Done (owner review waiver) | [Brief](steps/08-b.md) |
-| 08-c | Timeline views and reusable templates | 08-b | Blocked (starter catalog approval) | [Brief](steps/08-c.md) |
+| 08-c | Timeline views and reusable templates | 08-b | In review | [Brief](steps/08-c.md) |
 | 09-a | Contact records and visibility | 08-c | Not started | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a | Not started | [Brief](steps/09-b.md) |
 | 09-c | Contact screens and permission tests | 09-b | Not started | [Brief](steps/09-c.md) |
@@ -98,6 +98,8 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-11-30 — Owner approved all six starter entries and their offsets. [PR #91](https://github.com/WardDufraing/Vowora/pull/91) implements the catalog; see [08-c verification](implementation/08-c-timeline-templates.md). Owner merge remains pending.
 
 - 2026-11-29 — Owner waived further review of the final 08-b fix and authorized merge of [PR #90](https://github.com/WardDufraing/Vowora/pull/90), integrated as `da9f3c6`. The final bounded-query fix did not receive independent re-review. 08-c started from that commit on `feat/08-c-timeline-templates`. Do not mark work complete based solely on code presence.
 

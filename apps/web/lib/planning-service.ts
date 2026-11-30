@@ -160,6 +160,7 @@ export function planningFailure(error: unknown) {
 }
 
 export function loadPlanningTimeline(input: {
+  locale?: import("../i18n/messages").AppLocale;
   actorId: string;
   weddingId: string;
 }) {

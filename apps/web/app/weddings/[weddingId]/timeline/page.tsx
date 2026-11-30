@@ -83,9 +83,11 @@ async function TimelineContent({
   weddingId: string;
   locale: AppLocale;
 }) {
-  const timeline = await loadPlanningTimeline({ actorId, weddingId }).catch(
-    () => null,
-  );
+  const timeline = await loadPlanningTimeline({
+    actorId,
+    weddingId,
+    locale,
+  }).catch(() => null);
   if (!timeline)
     return (
       <p role="alert" lang={locale}>

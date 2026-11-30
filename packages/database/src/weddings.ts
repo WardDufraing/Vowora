@@ -22,6 +22,7 @@ import {
   organizationMemberships,
   outboxEvents,
   milestonePhases,
+  planningStarterEntries,
   planningMilestones,
   planningTasks,
   taskPhases,
@@ -598,7 +599,16 @@ export async function updateWeddingSettings<HKT extends PgQueryResultHKT>(
       )
       .returning();
     if (!updated) throw new WeddingSettingsConflictError();
-    const starterRecords = updated.weddingDate
+    // Existing workspaces can explicitly apply the plan. A settings-only edit
+    // must not initialize their tasks as a side effect.
+    const [initialized] = updated.weddingDate
+      ? await call.session
+          .select({ id: planningStarterEntries.id })
+          .from(planningStarterEntries)
+          .where(eq(planningStarterEntries.weddingId, weddingId))
+          .limit(1)
+      : [];
+    const starterRecords = initialized
       ? await materializeStarterPlan(call.session, weddingId)
       : [];
 

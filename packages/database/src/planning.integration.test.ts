@@ -4,7 +4,10 @@ import { eq } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
 
-import { authorizeWeddingServerOperation } from "@vowora/domain";
+import {
+  authorizeCoupleWeddingCreation,
+  authorizeWeddingServerOperation,
+} from "@vowora/domain";
 
 import { parseTestMigrationConfig } from "./config.js";
 import { createTestDatabase, withIsolatedTestSchema } from "./migrations.js";
@@ -20,7 +23,11 @@ import {
 } from "./planning-templates.js";
 import * as tables from "./schema.js";
 import { createUuidV7 } from "./uuid.js";
-import { DatabaseWeddingAuthorizationState } from "./weddings.js";
+import {
+  createCoupleWedding,
+  updateWeddingSettings,
+  DatabaseWeddingAuthorizationState,
+} from "./weddings.js";
 
 const config = parseTestMigrationConfig(process.env);
 const { Client } = pg;
@@ -1713,6 +1720,219 @@ describe("task and milestone domain", () => {
 });
 
 describe("wedding timeline and template boundaries", () => {
+  it("installs all six approved entries at bootstrap with their exact wedding-local dates and topics", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-catalog-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor } = await seed(db);
+        const key = randomUUID();
+        const create = () =>
+          createCoupleWedding(
+            db,
+            authorizeCoupleWeddingCreation({
+              actorId: actor.partner,
+              correlationId: randomUUID(),
+              creationRequestId: key,
+              name: "Catalog",
+              timeZone: "Pacific/Auckland",
+              weddingDate: "2028-03-01",
+            }),
+          );
+        const { wedding } = await create();
+        expect((await create()).replayed).toBe(true);
+        const input = { actorId: actor.partner, weddingId: wedding.id };
+        const timeline = await readPlanningTimeline(db, input);
+        expect(
+          timeline.items.map(
+            ({ kind, title, date, phase, owner, linkedTasks }) => [
+              kind,
+              title,
+              date,
+              phase,
+              owner,
+              linkedTasks,
+            ],
+          ),
+        ).toEqual([
+          ["task", "Shortlist venues", "2027-03-02", null, null, []],
+          ["milestone", "Venue confirmed", "2027-06-05", "Venue", null, []],
+          ["task", "Draft the guest list", "2027-09-03", null, null, []],
+          [
+            "milestone",
+            "Guest list confirmed",
+            "2027-11-02",
+            "Guest List",
+            null,
+            [],
+          ],
+          ["task", "Prepare invitations", "2027-12-02", null, null, []],
+          [
+            "milestone",
+            "Final arrangements reviewed",
+            "2028-02-16",
+            "Final Preparations",
+            null,
+            [],
+          ],
+        ]);
+        const entry = timeline.items.find(
+          (i) => i.title === "Venue confirmed",
+        )!;
+        await updatePlanningRecord(
+          db,
+          await updateOperation(db, actor.partner, wedding.id, entry.id),
+          entry.id,
+          {
+            kind: "milestone",
+            expectedVersion: entry.version,
+            title: "Our chosen venue",
+            description: null,
+            plannedDate: "2027-04-03",
+            phaseId: entry.phaseId,
+            status: "in_progress",
+            lifecycle: "active",
+          },
+        );
+        expect(
+          await createPlanningRecord(
+            db,
+            await createOperation(db, actor.partner, wedding.id),
+            { kind: "apply_starter_plan" },
+          ),
+        ).toMatchObject({ created: 0 });
+        for (const [locale, title, phase] of [
+          ["nl", "Bereid de uitnodigingen voor", "Trouwlocatie"],
+          ["fr", "Préparer les invitations", "Lieu de réception"],
+          ["de", "Einladungen vorbereiten", "Hochzeitslocation"],
+        ] as const) {
+          const localized = await readPlanningTimeline(db, {
+            ...input,
+            locale,
+          });
+          expect(localized.items).toHaveLength(6);
+          expect(localized.items.some((i) => i.title === title)).toBe(true);
+          expect(localized.items.find((i) => i.id === entry.id)).toMatchObject({
+            title: "Our chosen venue",
+            date: "2027-04-03",
+            phase,
+          });
+        }
+      },
+    );
+  });
+  it("keeps undated starter tasks, previews draft checkpoints and creates them only when the first date is entered", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-draft-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor } = await seed(db);
+        const created = await createCoupleWedding(
+          db,
+          authorizeCoupleWeddingCreation({
+            actorId: actor.partner,
+            correlationId: randomUUID(),
+            creationRequestId: randomUUID(),
+            name: "No date yet",
+            timeZone: "Europe/Brussels",
+            weddingDate: null,
+          }),
+        );
+        const weddingId = created.wedding.id,
+          input = { actorId: actor.partner, weddingId };
+        const draft = await readPlanningTimeline(db, {
+          ...input,
+          locale: "fr",
+        });
+        expect(draft.items).toHaveLength(3);
+        expect(
+          draft.items.every((i) => i.kind === "task" && i.date === null),
+        ).toBe(true);
+        expect(draft.draftMilestones).toEqual([
+          "Lieu de réception confirmé",
+          "Liste des invités confirmée",
+          "Derniers préparatifs vérifiés",
+        ]);
+        await updateWeddingSettings(
+          db,
+          await updateOperation(db, actor.partner, weddingId, weddingId),
+          {
+            expectedVersion: 1,
+            name: "Dated",
+            weddingDate: "2028-03-01",
+            timeZone: "Europe/Brussels",
+          },
+        );
+        const dated = await readPlanningTimeline(db, input);
+        expect(dated.items).toHaveLength(6);
+        expect(dated.draftMilestones).toEqual([]);
+        expect(
+          dated.items
+            .filter((i) => i.kind === "task")
+            .map((i) => i.id)
+            .sort(),
+        ).toEqual(draft.items.map((i) => i.id).sort());
+        expect(
+          dated.items
+            .filter((i) => i.kind === "task")
+            .every((i) => i.date === null && i.suggestion?.date),
+        ).toBe(true);
+      },
+    );
+  });
+  it("offers explicit application to an existing workspace without adopting similarly named custom records", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-legacy-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId } = await seed(db);
+        const [custom] = await db
+          .insert(tables.planningTasks)
+          .values({
+            weddingId,
+            title: "Shortlist venues",
+            dueDate: "2027-03-05",
+          })
+          .returning();
+        await updateWeddingSettings(
+          db,
+          await updateOperation(db, actor.partner, weddingId, weddingId),
+          {
+            expectedVersion: 1,
+            name: "Existing workspace",
+            weddingDate: "2028-03-01",
+            timeZone: "Europe/Brussels",
+          },
+        );
+        const input = { actorId: actor.partner, weddingId };
+        expect(await readPlanningTimeline(db, input)).toMatchObject({
+          canApplyStarter: true,
+          items: [{ id: custom!.id }],
+        });
+        const apply = async () =>
+          createPlanningRecord(
+            db,
+            await createOperation(db, actor.partner, weddingId),
+            { kind: "apply_starter_plan" },
+          );
+        expect(await apply()).toMatchObject({ created: 6 });
+        expect(await apply()).toMatchObject({ created: 0 });
+        const timeline = await readPlanningTimeline(db, {
+          ...input,
+          locale: "de",
+        });
+        expect(timeline.items).toHaveLength(7);
+        expect(timeline.items.find((i) => i.id === custom!.id)).toMatchObject({
+          title: "Shortlist venues",
+          date: "2027-03-05",
+          suggestion: null,
+        });
+      },
+    );
+  });
   it("materializes dated and draft entries once, retains edits and requires confirmation to move dates", async () => {
     await withIsolatedTestSchema(
       config,

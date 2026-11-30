@@ -28,9 +28,125 @@ export type StarterEntry = {
   readonly topic?: Topic;
 };
 
-// DEC-193 leaves the names and lead times to product design. Keep the
-// production catalog empty until the owner approves its versioned contents.
-export const starterCatalog: readonly StarterEntry[] = [];
+// Version 1 was approved on 2026-11-30. Keys identify suggestions across
+// weddings and remain stable when a couple edits the resulting records.
+export const starterCatalog = [
+  {
+    key: "task-shortlist-venues",
+    kind: "task",
+    title: "Shortlist venues",
+    offsetDays: -365,
+  },
+  {
+    key: "task-draft-guest-list",
+    kind: "task",
+    title: "Draft the guest list",
+    offsetDays: -180,
+  },
+  {
+    key: "task-prepare-invitations",
+    kind: "task",
+    title: "Prepare invitations",
+    offsetDays: -90,
+  },
+  {
+    key: "milestone-venue-confirmed",
+    kind: "milestone",
+    title: "Venue confirmed",
+    offsetDays: -270,
+    topic: "Venue",
+  },
+  {
+    key: "milestone-guest-list-confirmed",
+    kind: "milestone",
+    title: "Guest list confirmed",
+    offsetDays: -120,
+    topic: "Guest List",
+  },
+  {
+    key: "milestone-final-arrangements",
+    kind: "milestone",
+    title: "Final arrangements reviewed",
+    offsetDays: -14,
+    topic: "Final Preparations",
+  },
+] as const satisfies readonly StarterEntry[];
+
+export type PlanningLocale = "en" | "nl" | "fr" | "de";
+type StarterLabel = (typeof starterCatalog)[number]["title"] | Topic;
+const translations: Record<
+  StarterLabel,
+  Record<Exclude<PlanningLocale, "en">, string>
+> = {
+  "Shortlist venues": {
+    nl: "Maak een shortlist van trouwlocaties",
+    fr: "Présélectionner les lieux de réception",
+    de: "Hochzeitslocations in die engere Wahl nehmen",
+  },
+  "Draft the guest list": {
+    nl: "Stel de voorlopige gastenlijst op",
+    fr: "Préparer la liste provisoire des invités",
+    de: "Vorläufige Gästeliste erstellen",
+  },
+  "Prepare invitations": {
+    nl: "Bereid de uitnodigingen voor",
+    fr: "Préparer les invitations",
+    de: "Einladungen vorbereiten",
+  },
+  "Venue confirmed": {
+    nl: "Trouwlocatie bevestigd",
+    fr: "Lieu de réception confirmé",
+    de: "Hochzeitslocation bestätigt",
+  },
+  "Guest list confirmed": {
+    nl: "Gastenlijst bevestigd",
+    fr: "Liste des invités confirmée",
+    de: "Gästeliste bestätigt",
+  },
+  "Final arrangements reviewed": {
+    nl: "Laatste afspraken gecontroleerd",
+    fr: "Derniers préparatifs vérifiés",
+    de: "Letzte Vorbereitungen geprüft",
+  },
+  Venue: {
+    nl: "Trouwlocatie",
+    fr: "Lieu de réception",
+    de: "Hochzeitslocation",
+  },
+  Vendors: { nl: "Leveranciers", fr: "Prestataires", de: "Dienstleister" },
+  "Guest List": {
+    nl: "Gastenlijst",
+    fr: "Liste des invités",
+    de: "Gästeliste",
+  },
+  Attire: { nl: "Kleding", fr: "Tenues", de: "Kleidung" },
+  "Ceremony & Reception": {
+    nl: "Ceremonie en receptie",
+    fr: "Cérémonie et réception",
+    de: "Trauung und Empfang",
+  },
+  Travel: { nl: "Reizen", fr: "Déplacements", de: "Reisen" },
+  "Final Preparations": {
+    nl: "Laatste voorbereidingen",
+    fr: "Derniers préparatifs",
+    de: "Letzte Vorbereitungen",
+  },
+};
+const originalLabels = new Map<string, StarterLabel>([
+  ...starterCatalog.map((entry) => [entry.key, entry.title] as const),
+  ...suggestedPhases.map((name) => ["topic:" + name, name] as const),
+]);
+
+export function starterLabel(
+  title: string,
+  entryKey: string | undefined,
+  locale: PlanningLocale,
+): string {
+  const original = entryKey && originalLabels.get(entryKey);
+  return locale !== "en" && original && original === title
+    ? translations[original][locale]
+    : title;
+}
 
 export function suggestedPlanningDate(weddingDate: string, offsetDays: number) {
   const date = new Date(weddingDate + "T12:00:00.000Z");
