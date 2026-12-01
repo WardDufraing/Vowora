@@ -164,7 +164,10 @@ export async function createCoupleWedding<HKT extends PgQueryResultHKT>(
       updatedAt: now,
     });
 
-    const starterRecords = await materializeStarterPlan(transaction, weddingId);
+    const starterRecords = await materializeStarterPlan(
+      { session: transaction, authorization: consumed.authorization },
+      now,
+    );
     const occurredAt = now.toISOString();
     await appendAuthorizedAuditEvent(
       consumed.authorization,
@@ -609,7 +612,7 @@ export async function updateWeddingSettings<HKT extends PgQueryResultHKT>(
           .limit(1)
       : [];
     const starterRecords = initialized
-      ? await materializeStarterPlan(call.session, weddingId)
+      ? await materializeStarterPlan(call, now)
       : [];
 
     const occurredAt = now.toISOString();

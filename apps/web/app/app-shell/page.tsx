@@ -113,6 +113,7 @@ export default async function AppShellReviewPage({
       phaseId: null,
       version: 1,
       suggestion: null,
+      linkedTaskCount: 0,
       linkedTasks: [],
     };
     return (
@@ -142,6 +143,7 @@ export default async function AppShellReviewPage({
             trashedMilestones: [],
             dayVersions: {},
             draftMilestones: [],
+            nextCursor: null,
             canApplyStarter: false,
           }}
         />

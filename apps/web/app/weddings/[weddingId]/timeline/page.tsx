@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
 
+import { fetchTimelinePage } from "./actions";
 import { Timeline } from "./timeline";
 import { loadPlanningTimeline } from "../../../../lib/planning-service";
 import { AppShell } from "../../../../components/app-shell";
@@ -98,6 +99,7 @@ async function TimelineContent({
     <Timeline
       key={weddingId}
       weddingId={weddingId}
+      loadPage={fetchTimelinePage.bind(null, weddingId, locale)}
       data={timeline}
       locale={locale}
     />

@@ -1,5 +1,6 @@
 "use client";
 
+import { TaskLinkPicker } from "./task-link-picker";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRouter } from "next/navigation";
 import { useRef, useState, useTransition, type FormEvent } from "react";
@@ -10,6 +11,7 @@ import type {
 
 import type { AppLocale } from "../../../../i18n/messages";
 import type { loadPlanningTimeline } from "../../../../lib/planning-service";
+import type { TimelineQuery } from "../../../../lib/timeline-query";
 import { timelineMessages } from "../../../../lib/timeline-messages";
 
 type TimelineData = Awaited<ReturnType<typeof loadPlanningTimeline>>;
@@ -32,14 +34,66 @@ const blank = {
 };
 
 export function Timeline({
-  data,
+  data: initial,
+  loadPage,
   weddingId,
   locale,
 }: {
   data: TimelineData;
+  loadPage?: (query: TimelineQuery, cursor?: string) => Promise<TimelineData>;
   weddingId: string;
   locale: AppLocale;
 }) {
+  const [page, setPage] = useState<TimelineData | null>(null);
+  const [linkParent, setLinkParent] = useState<{
+    id: string;
+    version: number;
+  } | null>(null);
+  const [query, setQuery] = useState<TimelineQuery>({});
+  const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
+  const [loading, setLoading] = useState(false);
+  const [loadError, setLoadError] = useState(false);
+  const generation = useRef(0);
+  const data = page ?? initial;
+  async function browse(
+    selection: TimelineQuery,
+    history: (string | undefined)[] = [undefined],
+  ) {
+    if (!loadPage) return;
+    const generationId = ++generation.current;
+    setLoading(true);
+    setLoadError(false);
+    try {
+      const result = await loadPage(selection, history.at(-1));
+      if (generationId === generation.current) {
+        setPage(result);
+        setQuery(selection);
+        setCursors(history);
+        setOpened({});
+      }
+    } catch {
+      if (generationId === generation.current) setLoadError(true);
+    } finally {
+      if (generationId === generation.current) setLoading(false);
+    }
+  }
+  function applyFilters(values: typeof blank) {
+    const selection: TimelineQuery = {};
+    if (values.kind) selection.kind = values.kind as Item["kind"];
+    if (values.status) selection.status = values.status as Item["status"];
+    if (values.owner) selection.owner = values.owner;
+    if (values.from) selection.from = values.from;
+    if (values.to) selection.to = values.to;
+    if (values.search) selection.search = values.search;
+    if (values.taskPhases.length) selection.taskPhases = values.taskPhases;
+    if (values.milestonePhases.length)
+      selection.milestonePhases = values.milestonePhases;
+    void browse(selection);
+  }
+  function show(selection: TimelineQuery) {
+    setFilters(blank);
+    void browse(selection);
+  }
   const m = timelineMessages[locale];
   const router = useRouter();
   const dragged = useRef<Item | null>(null);
@@ -52,7 +106,7 @@ export function Timeline({
   >(null);
   const [saving, setSaving] = useState(false);
   const [refreshing, startRefresh] = useTransition();
-  const busy = saving || refreshing;
+  const busy = saving || refreshing || loading;
   const format = new Intl.DateTimeFormat(locale, {
     dateStyle: "long",
     timeZone: "UTC",
@@ -126,11 +180,16 @@ export function Timeline({
         },
       );
       if (!response.ok) throw new Error("update failed");
+      if (body.kind === "milestone_task_link" && linkParent?.id === id) {
+        const result = await response.json();
+        setLinkParent({ id: linkParent.id, version: result.data.version });
+      }
       setConfirm(null);
       setFeedback(
         body.kind === "request_permanent_deletion" ? "requested" : "saved",
       );
-      startRefresh(() => router.refresh());
+      if (loadPage) await browse(query);
+      else startRefresh(() => router.refresh());
     } catch {
       setFeedback("error");
     } finally {
@@ -143,12 +202,12 @@ export function Timeline({
     const ids = dayGroups.get(day)!.map((item) => item.id);
     const current = ids.indexOf(row.id),
       other = ids.indexOf(neighbor.id);
-    [ids[current], ids[other]] = [ids[other]!, ids[current]!];
     void change(row.id, {
-      kind: "order_day",
+      kind: "move_day_item",
       day,
       expectedVersion: data.dayVersions[day] ?? 0,
-      recordIds: ids,
+      neighborId: neighbor.id,
+      place: current < other ? "after" : "before",
     });
   }
   function rows(items: Item[]) {
@@ -217,6 +276,24 @@ export function Timeline({
                   </span>
                 </summary>
                 {row.description && <p>{row.description}</p>}
+                {data.canEdit &&
+                  query.linkedTo &&
+                  linkParent?.id === query.linkedTo &&
+                  row.kind === "task" && (
+                    <button
+                      disabled={busy}
+                      onClick={() =>
+                        void change(linkParent.id, {
+                          kind: "milestone_task_link",
+                          taskId: row.id,
+                          expectedVersion: linkParent.version,
+                          linked: false,
+                        })
+                      }
+                    >
+                      {m.unlink}
+                    </button>
+                  )}
                 {row.kind === "task" && (
                   <p>
                     {m.owner} · {row.owner ?? m.unassigned}
@@ -225,8 +302,19 @@ export function Timeline({
                 {row.kind === "milestone" && (
                   <div>
                     <p>
-                      {m.links} · {row.linkedTasks.length}
+                      {m.links} · {row.linkedTaskCount}
                     </p>
+                    {loadPage &&
+                      row.linkedTaskCount > row.linkedTasks.length && (
+                        <button
+                          onClick={() => {
+                            setLinkParent({ id: row.id, version: row.version });
+                            show({ linkedTo: row.id });
+                          }}
+                        >
+                          {m.showLinks}
+                        </button>
+                      )}
                     <ul>
                       {row.linkedTasks.map((link) => (
                         <li key={link.id}>
@@ -234,6 +322,13 @@ export function Timeline({
                             href={"#record-" + link.id}
                             onClick={(e) => {
                               e.preventDefault();
+                              if (
+                                loadPage &&
+                                !data.items.some((item) => item.id === link.id)
+                              ) {
+                                show({ recordId: link.id });
+                                return;
+                              }
                               setFilters(blank);
                               requestAnimationFrame(() => {
                                 const el = document.getElementById(
@@ -275,42 +370,26 @@ export function Timeline({
                       ))}
                     </ul>
                     {data.canEdit && opened[row.id] && (
-                      <form
-                        onSubmit={(e) => {
-                          e.preventDefault();
-                          const taskId = String(
-                            new FormData(e.currentTarget).get("taskId") ?? "",
-                          );
-                          if (taskId)
-                            void change(row.id, {
-                              kind: "milestone_task_link",
-                              taskId,
-                              expectedVersion: row.version,
-                              linked: true,
-                            });
-                        }}
-                      >
-                        <label>
-                          {m.task}
-                          <select name="taskId" defaultValue="" required>
-                            <option value=""></option>
-                            {data.items
-                              .filter(
-                                (i) =>
-                                  i.kind === "task" &&
-                                  !row.linkedTasks.some(
-                                    (link) => link.id === i.id,
-                                  ),
-                              )
-                              .map((task) => (
-                                <option key={task.id} value={task.id}>
-                                  {task.title}
-                                </option>
-                              ))}
-                          </select>
-                        </label>{" "}
-                        <button disabled={busy}>{m.link}</button>
-                      </form>
+                      <TaskLinkPicker
+                        locale={locale}
+                        loadPage={loadPage}
+                        busy={busy}
+                        tasks={data.items.filter(
+                          (item) =>
+                            item.kind === "task" &&
+                            !row.linkedTasks.some(
+                              (link) => link.id === item.id,
+                            ),
+                        )}
+                        onLink={(taskId) =>
+                          void change(row.id, {
+                            kind: "milestone_task_link",
+                            taskId,
+                            expectedVersion: row.version,
+                            linked: true,
+                          })
+                        }
+                      />
                     )}
                   </div>
                 )}
@@ -350,7 +429,7 @@ export function Timeline({
               </details>
               {row.kind === "milestone" && (
                 <span>
-                  {m.links} · {row.linkedTasks.length}{" "}
+                  {m.links} · {row.linkedTaskCount}{" "}
                 </span>
               )}
               <span>
@@ -468,6 +547,13 @@ export function Timeline({
     e.preventDefault();
     if (confirm) void change(confirm.id, confirm.change);
   }
+  if (loadError)
+    return (
+      <div lang={locale}>
+        <p role="alert">{m.loadError}</p>
+        <button onClick={() => show({})}>{m.reset}</button>
+      </div>
+    );
   return (
     <div className="planning-timeline" lang={locale}>
       <h1>{m.title}</h1>
@@ -476,9 +562,15 @@ export function Timeline({
         <input
           type="date"
           value={filters.from === filters.to ? filters.from : ""}
-          onChange={(e) =>
-            setFilters({ ...filters, from: e.target.value, to: e.target.value })
-          }
+          onChange={(e) => {
+            const selection = {
+              ...filters,
+              from: e.target.value,
+              to: e.target.value,
+            };
+            setFilters(selection);
+            applyFilters(selection);
+          }}
         />
       </label>
       <details>
@@ -543,11 +635,46 @@ export function Timeline({
                 .map((p) => [p.id, p.name] as const),
             ]),
           )}
-          <button type="button" onClick={() => setFilters(blank)}>
+          {loadPage && (
+            <button
+              type="button"
+              disabled={busy || invalidRange}
+              onClick={() => applyFilters(filters)}
+            >
+              {m.applyFilters}
+            </button>
+          )}
+          <button type="button" onClick={() => show({})}>
             {m.reset}
           </button>
         </div>
       </details>
+      {loadPage && (
+        <nav aria-label={m.pages}>
+          {cursors.length > 1 && (
+            <button
+              disabled={busy}
+              onClick={() => void browse(query, cursors.slice(0, -1))}
+            >
+              {m.previous}
+            </button>
+          )}
+          {data.nextCursor && (
+            <button
+              disabled={busy}
+              onClick={() => void browse(query, [...cursors, data.nextCursor!])}
+            >
+              {m.next}
+            </button>
+          )}
+          {Object.keys(query).length > 0 && (
+            <button disabled={busy} onClick={() => show({})}>
+              {m.title}
+            </button>
+          )}
+        </nav>
+      )}
+      {loading && <p role="status">{m.loading}</p>}
       {data.draftMilestones.length > 0 && (
         <section>
           <h2>{m.draft}</h2>
@@ -566,10 +693,15 @@ export function Timeline({
           {m.apply}
         </button>
       )}
-      {invalidRange ? (
+      {query.section === "phases" ||
+      query.section === "trash" ? null : invalidRange ? (
         <p role="alert">{m.invalidRange}</p>
       ) : visible.length === 0 ? (
-        <p>{data.items.length === 0 ? m.emptyTimeline : m.empty}</p>
+        <p>
+          {data.items.length === 0 && Object.keys(query).length === 0
+            ? m.emptyTimeline
+            : m.empty}
+        </p>
       ) : (
         (["upcoming", "past", "undated", "completed"] as const).map((name) => {
           const section = visible.filter((row) => group(row) === name);
@@ -589,37 +721,61 @@ export function Timeline({
           );
         })
       )}
-      {data.canEdit && (
+      {(data.canEdit || (loadPage && data.phases.length > 0)) && (
         <details>
           <summary>{m.phases}</summary>
+          {loadPage && (
+            <button disabled={busy} onClick={() => show({ section: "phases" })}>
+              {m.browsePhases}
+            </button>
+          )}
           <ul>
             {data.phases
-              .filter((p) => p.kind === "custom" && p.status === "active")
+              .filter(
+                (p) =>
+                  p.status !== "trashed" &&
+                  (p.kind === "custom" || query.section === "phases"),
+              )
               .map((p) => (
                 <li key={p.id}>
                   {p.name}{" "}
-                  <button
-                    disabled={busy}
-                    onClick={() => {
-                      setFeedback(null);
-                      rememberConfirmation({
-                        id: p.id,
-                        title: p.name,
-                        explanation: m.confirmTrash + " · " + p.assignedCount,
-                        change: {
-                          kind: "milestone_phase",
-                          name: p.name,
-                          hidden: false,
-                          lifecycle: "trashed",
-                          position: p.position,
-                          expectedVersion: p.version,
-                          confirmedAssignmentCount: p.assignedCount,
-                        },
-                      });
-                    }}
-                  >
-                    {m.trashPhase}
-                  </button>
+                  {loadPage && (
+                    <button
+                      aria-label={m.applyFilters + " · " + p.name}
+                      disabled={busy}
+                      onClick={() => {
+                        const selected = { ...blank, milestonePhases: [p.id] };
+                        setFilters(selected);
+                        applyFilters(selected);
+                      }}
+                    >
+                      {m.applyFilters}
+                    </button>
+                  )}
+                  {data.canEdit && p.kind === "custom" && (
+                    <button
+                      disabled={busy}
+                      onClick={() => {
+                        setFeedback(null);
+                        rememberConfirmation({
+                          id: p.id,
+                          title: p.name,
+                          explanation: m.confirmTrash + " · " + p.assignedCount,
+                          change: {
+                            kind: "milestone_phase",
+                            name: p.name,
+                            hidden: false,
+                            lifecycle: "trashed",
+                            position: p.position,
+                            expectedVersion: p.version,
+                            confirmedAssignmentCount: p.assignedCount,
+                          },
+                        });
+                      }}
+                    >
+                      {m.trashPhase}
+                    </button>
+                  )}
                 </li>
               ))}
           </ul>
@@ -628,6 +784,11 @@ export function Timeline({
       {data.canEdit && (
         <details>
           <summary>{m.trash}</summary>
+          {loadPage && (
+            <button disabled={busy} onClick={() => show({ section: "trash" })}>
+              {m.browseTrash}
+            </button>
+          )}
           <ul>
             {data.trashedMilestones.map((row) => (
               <li key={row.id}>
@@ -674,6 +835,7 @@ export function Timeline({
           <Dialog.Portal>
             <Dialog.Overlay className="planning-timeline__overlay" />
             <Dialog.Content
+              lang={locale}
               className="planning-timeline__dialog"
               onCloseAutoFocus={(event) => {
                 event.preventDefault();

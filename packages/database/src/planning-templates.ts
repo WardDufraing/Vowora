@@ -7,6 +7,8 @@ import {
   planningMilestones,
   weddings,
 } from "./schema.js";
+import { emitPlanningEvent } from "./planning-events.js";
+import type { TenantTransaction } from "./tenant.js";
 import { createUuidV7 } from "./uuid.js";
 import type { WeddingDatabase } from "./weddings.js";
 
@@ -157,10 +159,13 @@ export function suggestedPlanningDate(weddingDate: string, offsetDays: number) {
 /** Called only inside an authorized bootstrap, settings or planning transaction.
  * The wedding lock and the per-entry receipt keep concurrent retries atomic. */
 export async function materializeStarterPlan<HKT extends PgQueryResultHKT>(
-  session: WeddingDatabase<HKT>,
-  weddingId: string,
+  call: TenantTransaction<WeddingDatabase<HKT>>,
+  now: Date,
   entries: readonly StarterEntry[] = starterCatalog,
 ) {
+  const { session, authorization } = call;
+  const weddingId = authorization.activeWeddingId;
+  if (!weddingId) throw new Error("Wedding unavailable");
   const [wedding] = await session
     .select({ date: weddings.weddingDate })
     .from(weddings)
@@ -236,6 +241,7 @@ export async function materializeStarterPlan<HKT extends PgQueryResultHKT>(
                 eq(milestonePhases.status, "active"),
               ),
             )
+            .for("share")
         : [];
       await session.insert(planningMilestones).values({
         id,
@@ -253,6 +259,32 @@ export async function materializeStarterPlan<HKT extends PgQueryResultHKT>(
       offsetDays: entry.offsetDays,
       suggestedDate: date,
     });
+    if (entry.kind === "task")
+      await emitPlanningEvent(
+        call,
+        "planning.task_created",
+        "planning_task",
+        id,
+        {
+          ownerMembershipId: null,
+          dueDate: date,
+          reminderDate: null,
+          collaboratorMembershipIds: [],
+          prerequisiteTaskIds: [],
+          checklistItems: 0,
+          version: 1,
+        },
+        now,
+      );
+    else
+      await emitPlanningEvent(
+        call,
+        "planning.milestone_created",
+        "planning_milestone",
+        id,
+        { plannedDate: date, version: 1 },
+        now,
+      );
     byKey.set(entry.key, id);
     created.push({ id, kind: entry.kind, date });
   }

@@ -20,6 +20,7 @@ const row = {
   phase: "Booking",
   version: 1,
   suggestion: null,
+  linkedTaskCount: 0,
   linkedTasks: [],
 };
 const data: Data = {
@@ -27,6 +28,7 @@ const data: Data = {
   weddingDate: null,
   canEdit: true,
   dayVersions: {},
+  nextCursor: null,
   canApplyStarter: false,
   draftMilestones: [],
   items: [
@@ -85,6 +87,33 @@ const data: Data = {
 };
 afterEach(() => vi.unstubAllGlobals());
 describe("chronological wedding timeline", () => {
+  it("navigates bounded pages and applies filters across the entire timeline", async () => {
+    const user = userEvent.setup();
+    const later = { ...data.items[0]!, id: "later", title: "Second page task" };
+    const loadPage = vi
+      .fn()
+      .mockResolvedValue({ ...data, items: [later], nextCursor: null });
+    render(
+      <Timeline
+        weddingId={id}
+        locale="en"
+        data={{ ...data, nextCursor: "signed-token" }}
+        loadPage={loadPage}
+      />,
+    );
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+    expect(
+      await screen.findByText("Second page task", { selector: "strong" }),
+    ).toBeVisible();
+    expect(loadPage).toHaveBeenLastCalledWith({}, "signed-token");
+    await user.click(screen.getByText("Filters"));
+    await user.type(screen.getByRole("searchbox"), "Second page");
+    await user.click(screen.getByRole("button", { name: /^Apply filters$/ }));
+    expect(loadPage).toHaveBeenLastCalledWith(
+      { search: "Second page" },
+      undefined,
+    );
+  });
   it("keeps past and completed sections collapsed, combines phase filters and supports date entry", async () => {
     const user = userEvent.setup();
     render(<Timeline data={data} weddingId={id} locale="en" />);
@@ -146,6 +175,7 @@ describe("chronological wedding timeline", () => {
       }),
     );
     const dialog = screen.getByRole("dialog", { name: "Venue" });
+    expect(dialog).toHaveAttribute("lang", "de");
     expect(dialog).toHaveTextContent(
       "Meilensteine, deren Phasenzuordnung entfällt · 1",
     );

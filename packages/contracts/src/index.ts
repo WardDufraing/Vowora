@@ -357,6 +357,13 @@ export const updatePlanningRecordRequestSchema = z.discriminatedUnion("kind", [
     expectedVersion: z.number().int().positive(),
   }),
   z.strictObject({
+    kind: z.literal("move_day_item"),
+    day: z.iso.date(),
+    expectedVersion: z.number().int().nonnegative(),
+    neighborId: z.uuidv7(),
+    place: z.enum(["before", "after"]),
+  }),
+  z.strictObject({
     kind: z.literal("order_day"),
     day: z.iso.date(),
     expectedVersion: z.number().int().nonnegative(),

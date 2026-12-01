@@ -185,11 +185,11 @@ describe("partner invitation persistence", () => {
         expect(
           (await database.select({ value: count() }).from(auditEvents))[0]
             ?.value,
-        ).toBe(3);
+        ).toBe(6);
         expect(
           (await database.select({ value: count() }).from(outboxEvents))[0]
             ?.value,
-        ).toBe(3);
+        ).toBe(6);
         const recipientOperation = await authorizeWeddingServerOperation(
           { actorId: recipient },
           {
