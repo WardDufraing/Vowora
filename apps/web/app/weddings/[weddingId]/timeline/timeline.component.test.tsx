@@ -20,6 +20,7 @@ const row = {
   phase: "Booking",
   version: 1,
   suggestion: null,
+  neighbors: null,
   linkedTaskCount: 0,
   linkedTasks: [],
 };
@@ -28,6 +29,7 @@ const data: Data = {
   weddingDate: null,
   canEdit: true,
   dayVersions: {},
+  options: [],
   nextCursor: null,
   canApplyStarter: false,
   draftMilestones: [],
@@ -107,13 +109,129 @@ describe("chronological wedding timeline", () => {
     ).toBeVisible();
     expect(loadPage).toHaveBeenLastCalledWith({}, "signed-token");
     await user.click(screen.getByText("Filters"));
-    await user.type(screen.getByRole("searchbox"), "Second page");
+    await user.type(
+      screen.getByRole("searchbox", { name: "Search titles" }),
+      "Second page",
+    );
     await user.click(screen.getByRole("button", { name: /^Apply filters$/ }));
     expect(loadPage).toHaveBeenLastCalledWith(
       { search: "Second page" },
       undefined,
     );
   });
+  it("finds remote filter choices and preserves combined selections across pages", async () => {
+    const user = userEvent.setup();
+    const archived = {
+      ...data.phases[0]!,
+      id: "another",
+      name: "Another topic",
+    };
+    const loadPage: NonNullable<ComponentProps<typeof Timeline>["loadPage"]> =
+      vi.fn(async (query, cursor) => {
+        if (query.section === "owners")
+          return {
+            ...data,
+            options: cursor ? [{ id: "remote", name: "Remote owner" }] : [],
+            nextCursor: cursor ? null : "more",
+          };
+        if (query.section === "task_phases")
+          return {
+            ...data,
+            options: [{ id: "remote-phase", name: "Remote phase" }],
+          };
+        if (query.section === "phases") return { ...data, phases: [archived] };
+        return { ...data, items: [], phases: [] };
+      });
+    render(
+      <Timeline weddingId={id} locale="en" data={data} loadPage={loadPage} />,
+    );
+    await user.click(screen.getByText("Filters", { selector: "summary" }));
+    await user.click(
+      within(
+        screen.getByRole("group", { name: "Milestone phase" }),
+      ).getByLabelText("Venue"),
+    );
+    for (const [label, pick] of [
+      ["Task owner", "Remote owner"],
+      ["Task phase", "Remote phase"],
+    ] as const) {
+      const summary = screen.getByText("Search · " + label, {
+        selector: "summary",
+      });
+      await user.click(summary);
+      const panel = within(summary.closest("details")!);
+      await user.click(panel.getByRole("button", { name: "Search" }));
+      if (label === "Task owner")
+        await user.click(panel.getByRole("button", { name: "Next page" }));
+      await user.click(panel.getByRole("button", { name: pick }));
+    }
+    await user.click(
+      screen.getByText("Milestone phases", { selector: "summary" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Browse milestone phases" }),
+    );
+    await user.click(
+      screen.getByRole("button", { name: "Apply filters · Another topic" }),
+    );
+    expect(loadPage).toHaveBeenLastCalledWith(
+      {
+        owner: "remote",
+        taskPhases: ["remote-phase"],
+        milestonePhases: ["m", "another"],
+      },
+      undefined,
+    );
+    expect(
+      screen.getByRole("combobox", { name: "Task owner" }),
+    ).toHaveDisplayValue("Remote owner");
+    for (const choice of ["Venue", "Another topic", "Remote phase"])
+      expect(screen.getByRole("checkbox", { name: choice })).toBeChecked();
+  });
+  it.each([
+    {
+      movement: "Move later",
+      place: "after",
+      previous: null,
+      following: "adjacent",
+    },
+    {
+      movement: "Move earlier",
+      place: "before",
+      previous: "adjacent",
+      following: null,
+    },
+  ])(
+    "moves to the off-page same-day neighbor using $movement",
+    async ({ movement, place, previous, following }) => {
+      const user = userEvent.setup(),
+        fetch = vi.fn().mockResolvedValue({ ok: true });
+      vi.stubGlobal("fetch", fetch);
+      render(
+        <Timeline
+          weddingId={id}
+          locale="en"
+          data={{
+            ...data,
+            dayVersions: { [row.date]: 3 },
+            items: [
+              { ...row, kind: "task", neighbors: { previous, following } },
+            ],
+          }}
+        />,
+      );
+      await user.click(
+        screen.getByRole("button", { name: movement + " · Book venue" }),
+      );
+      expect(JSON.parse(fetch.mock.calls[0]![1].body)).toEqual({
+        kind: "move_day_item",
+        day: row.date,
+        expectedVersion: 3,
+        neighborId: "adjacent",
+        place,
+      });
+    },
+  );
   it("keeps past and completed sections collapsed, combines phase filters and supports date entry", async () => {
     const user = userEvent.setup();
     render(<Timeline data={data} weddingId={id} locale="en" />);

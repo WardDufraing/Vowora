@@ -2229,6 +2229,14 @@ describe("wedding timeline and template boundaries", () => {
             })),
           )
           .returning();
+        const [phase] = await db
+          .insert(tables.taskPhases)
+          .values({ weddingId, name: "Off-page phase" })
+          .returning();
+        await db
+          .update(tables.planningTasks)
+          .set({ phaseId: phase!.id })
+          .where(eq(tables.planningTasks.id, tasks[79]!.id));
         const input = { actorId: actor.partner, weddingId };
         const first = await readPlanningTimeline(db, input);
         expect(first.items).toHaveLength(25);
@@ -2237,6 +2245,43 @@ describe("wedding timeline and template boundaries", () => {
           ...input,
           after: first.next!,
         });
+        expect(first.items.at(-1)?.neighbors?.following).toBe(
+          second.items[0]?.id,
+        );
+        expect(second.items[0]?.neighbors?.previous).toBe(
+          first.items.at(-1)?.id,
+        );
+        const choices = await readPlanningTimeline(db, {
+          ...input,
+          filters: { section: "task_phases", search: "off-page" },
+        });
+        expect(choices.options).toEqual([
+          { id: phase!.id, name: "Off-page phase" },
+        ]);
+        const ownerChoices = await readPlanningTimeline(db, {
+          ...input,
+          filters: { section: "owners", search: "helper" },
+        });
+        expect(ownerChoices.options.map((o) => o.id)).toEqual([
+          helperMembershipId,
+        ]);
+        const [privatePhase] = await db
+          .insert(tables.taskPhases)
+          .values({ weddingId, name: "Internal only" })
+          .returning();
+        await db
+          .update(tables.planningTasks)
+          .set({ phaseId: privatePhase!.id })
+          .where(eq(tables.planningTasks.id, tasks[0]!.id));
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              actorId: actor.helper,
+              weddingId,
+              filters: { section: "task_phases" },
+            })
+          ).options,
+        ).toEqual([{ id: phase!.id, name: "Off-page phase" }]);
         expect(second.items).toHaveLength(25);
         expect(
           new Set([...first.items, ...second.items].map((i) => i.id)).size,
@@ -2263,6 +2308,77 @@ describe("wedding timeline and template boundaries", () => {
             })
           ).items,
         ).toEqual([]);
+      },
+    );
+  });
+  it("moves an item in either direction across a same-day page boundary", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `timeline-boundary-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId } = await seed(db);
+        const input = { actorId: actor.partner, weddingId },
+          day = "2028-10-10";
+        await db.insert(tables.planningTasks).values(
+          Array.from({ length: 26 }, () => ({
+            weddingId,
+            title: "Shared title",
+            dueDate: day,
+          })),
+        );
+        async function boundary() {
+          const first = await readPlanningTimeline(db, input);
+          const second = await readPlanningTimeline(db, {
+            ...input,
+            after: first.next!,
+          });
+          const left = first.items.at(-1)!,
+            right = second.items[0]!;
+          expect(left.neighbors?.following).toBe(right.id);
+          expect(right.neighbors?.previous).toBe(left.id);
+          return {
+            left: left.id,
+            right: right.id,
+            version: first.dayVersions[day] ?? 0,
+          };
+        }
+        const initial = await boundary();
+        const op = await updateOperation(
+          db,
+          actor.partner,
+          weddingId,
+          initial.left,
+        );
+        await updatePlanningRecord(db, op, initial.left, {
+          kind: "move_day_item",
+          day,
+          expectedVersion: initial.version,
+          neighborId: initial.right,
+          place: "after",
+        });
+        const swapped = await boundary();
+        expect([swapped.left, swapped.right]).toEqual([
+          initial.right,
+          initial.left,
+        ]);
+        await updatePlanningRecord(
+          db,
+          await updateOperation(db, actor.partner, weddingId, swapped.right),
+          swapped.right,
+          {
+            kind: "move_day_item",
+            day,
+            expectedVersion: swapped.version,
+            neighborId: swapped.left,
+            place: "before",
+          },
+        );
+        const restored = await boundary();
+        expect([restored.left, restored.right]).toEqual([
+          initial.left,
+          initial.right,
+        ]);
       },
     );
   });
@@ -2355,6 +2471,121 @@ describe("wedding timeline and template boundaries", () => {
             expect(result!.phaseId).toBe(
               order === "apply-first" ? phase!.id : null,
             );
+          } finally {
+            await other.end();
+          }
+        },
+      );
+    },
+  );
+  it.each(["edit-first", "trash-first"])(
+    "keeps a consistent phase/milestone lock order for an ordinary title edit (%s)",
+    async (order) => {
+      await withIsolatedTestSchema(
+        config,
+        `phase-edit-${randomUUID()}`,
+        async ({ client, schemaName }) => {
+          const db = createTestDatabase(client),
+            { actor, weddingId } = await seed(db);
+          const [phase] = await db
+            .insert(tables.milestonePhases)
+            .values({ weddingId, name: "Venue" })
+            .returning();
+          const [milestone] = await db
+            .insert(tables.planningMilestones)
+            .values({
+              weddingId,
+              phaseId: phase!.id,
+              title: "Initial",
+              plannedDate: "2028-04-04",
+            })
+            .returning();
+          const other = new Client({
+            connectionString: config.connectionString,
+            options: `-c search_path=${schemaName},public`,
+          });
+          await other.connect();
+          try {
+            const second = createTestDatabase(other),
+              pid = (await other.query("select pg_backend_pid() pid")).rows[0]
+                .pid;
+            const edit = async (target: TestDatabase) =>
+              updatePlanningRecord(
+                target,
+                await updateOperation(
+                  target,
+                  actor.partner,
+                  weddingId,
+                  milestone!.id,
+                ),
+                milestone!.id,
+                {
+                  kind: "milestone",
+                  expectedVersion: 1,
+                  title: "Edited",
+                  description: null,
+                  plannedDate: "2028-04-04",
+                  phaseId: phase!.id,
+                  status: "not_started",
+                  lifecycle: "active",
+                },
+              );
+            const trash = async (target: TestDatabase) =>
+              updatePlanningRecord(
+                target,
+                await updateOperation(
+                  target,
+                  actor.partner,
+                  weddingId,
+                  phase!.id,
+                ),
+                phase!.id,
+                {
+                  kind: "milestone_phase",
+                  expectedVersion: 1,
+                  name: "Venue",
+                  position: 0,
+                  hidden: false,
+                  lifecycle: "trashed",
+                  confirmedAssignmentCount: 1,
+                },
+              );
+            let pending: Promise<unknown> | undefined;
+            await db.transaction(async (tx) => {
+              if (order === "edit-first") await edit(tx);
+              else
+                await client.query(
+                  "SELECT id FROM milestone_phases WHERE id=$1 FOR UPDATE",
+                  [phase!.id],
+                );
+              pending = (
+                order === "edit-first" ? trash(second) : edit(second)
+              ).then(
+                () => null,
+                (error: unknown) => error,
+              );
+              for (let i = 0; i < 200; i++) {
+                const result = await client.query(
+                  "SELECT cardinality(pg_blocking_pids($1)) n",
+                  [pid],
+                );
+                if (result.rows[0].n > 0) break;
+                if (i === 199) throw new Error("expected phase contention");
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              if (order === "trash-first") await trash(tx);
+            });
+            if (order === "trash-first")
+              expect(await pending).toMatchObject({ reason: "conflict" });
+            else expect(await pending).toBeNull();
+            const [row] = await db
+              .select()
+              .from(tables.planningMilestones)
+              .where(eq(tables.planningMilestones.id, milestone!.id));
+            expect(row).toMatchObject({
+              phaseId: null,
+              title: order === "trash-first" ? "Initial" : "Edited",
+            });
           } finally {
             await other.end();
           }

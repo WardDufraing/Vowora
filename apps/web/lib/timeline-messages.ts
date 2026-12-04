@@ -1,5 +1,6 @@
 export const timelineMessages = {
   en: {
+    findChoice: "Search",
     applyFilters: "Apply filters",
     pages: "Timeline pages",
     previous: "Previous page",
@@ -64,6 +65,7 @@ export const timelineMessages = {
     loadError: "The timeline could not be loaded.",
   },
   nl: {
+    findChoice: "Zoeken",
     applyFilters: "Filters toepassen",
     pages: "Tijdlijnpagina’s",
     previous: "Vorige pagina",
@@ -129,6 +131,7 @@ export const timelineMessages = {
     loadError: "De tijdlijn kon niet worden geladen.",
   },
   fr: {
+    findChoice: "Rechercher",
     applyFilters: "Appliquer les filtres",
     pages: "Pages de la chronologie",
     previous: "Page précédente",
@@ -193,6 +196,7 @@ export const timelineMessages = {
     loadError: "Impossible de charger la chronologie.",
   },
   de: {
+    findChoice: "Suchen",
     applyFilters: "Filter anwenden",
     pages: "Zeitplanseiten",
     previous: "Vorherige Seite",

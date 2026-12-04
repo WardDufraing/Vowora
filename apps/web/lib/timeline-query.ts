@@ -15,7 +15,9 @@ export const timelineFiltersSchema = z
       .array(z.union([z.uuidv7(), z.literal("none")]))
       .max(50)
       .optional(),
-    section: z.enum(["items", "phases", "trash"]).optional(),
+    section: z
+      .enum(["items", "phases", "trash", "owners", "task_phases"])
+      .optional(),
     recordId: z.uuidv7().optional(),
     linkedTo: z.uuidv7().optional(),
   })

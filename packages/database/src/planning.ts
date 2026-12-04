@@ -725,12 +725,30 @@ async function assertTaskUpdateScope<HKT extends PgQueryResultHKT>(
   return { canViewWorkspace: false, membershipId: ownMembership.id } as const;
 }
 
+async function lockMilestonePhaseStatus<HKT extends PgQueryResultHKT>(
+  database: PlanningDatabase<HKT>,
+  weddingId: string,
+  phaseId: string,
+) {
+  const [phase] = await database
+    .select({ id: milestonePhases.id, status: milestonePhases.status })
+    .from(milestonePhases)
+    .where(
+      and(
+        eq(milestonePhases.id, phaseId),
+        eq(milestonePhases.weddingId, weddingId),
+      ),
+    )
+    .for("share")
+    .limit(1);
+  return phase?.status;
+}
+
 async function assertPhase<HKT extends PgQueryResultHKT>(
   database: PlanningDatabase<HKT>,
   weddingId: string,
   phaseId: string | null,
   kind: "task" | "milestone",
-  currentPhaseId: string | null = null,
 ) {
   if (!phaseId) return;
   if (kind === "task") {
@@ -744,18 +762,9 @@ async function assertPhase<HKT extends PgQueryResultHKT>(
     if (!phase) throw new PlanningUnavailableError("invalid");
     return;
   }
-  const [phase] = await database
-    .select({ id: milestonePhases.id, status: milestonePhases.status })
-    .from(milestonePhases)
-    .where(
-      and(
-        eq(milestonePhases.id, phaseId),
-        eq(milestonePhases.weddingId, weddingId),
-      ),
-    )
-    .for("share")
-    .limit(1);
-  if (!phase || (phase.status !== "active" && phaseId !== currentPhaseId))
+  if (
+    (await lockMilestonePhaseStatus(database, weddingId, phaseId)) !== "active"
+  )
     throw new PlanningUnavailableError("invalid");
 }
 
@@ -2134,6 +2143,11 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
         recordType: "task" as const,
       };
     }
+    // Phase trash/restore locks the phase before modifying its milestones.
+    // Keep that order for edits, including edits that retain the assignment.
+    const phaseStatus = input.phaseId
+      ? await lockMilestonePhaseStatus(call.session, weddingId, input.phaseId)
+      : null;
     const [previous] = await call.session
       .select()
       .from(planningMilestones)
@@ -2166,13 +2180,12 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
           input.status !== previous.status))
     )
       throw new PlanningUnavailableError("invalid");
-    await assertPhase(
-      call.session,
-      weddingId,
-      input.phaseId,
-      "milestone",
-      previous.phaseId,
-    );
+    if (
+      input.phaseId &&
+      phaseStatus !== "active" &&
+      !(phaseStatus === "hidden" && input.phaseId === previous.phaseId)
+    )
+      throw new PlanningUnavailableError("invalid");
     const [row] = await call.session
       .update(planningMilestones)
       .set({
@@ -2516,6 +2529,7 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
         !!trashedAt && now.getTime() < trashedAt.getTime() + 30 * 86400000;
       return {
         next: page.next,
+        options: page.options,
         scope: loaded.permissionScopeVersion,
         today,
         canEdit,
@@ -2549,6 +2563,8 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
           owner: row.owner,
           ownerId: row.ownerId,
           suggestion: suggestion(row.id),
+          neighbors:
+            canEdit && row.date ? (page.neighbors.get(row.id) ?? null) : null,
           linkedTaskCount: linkCounts.get(row.id) ?? 0,
           linkedTasks: links.get(row.id) ?? [],
           version: row.version,

@@ -1,5 +1,6 @@
 "use client";
 
+import { FilterChoices, type FilterChoice } from "./filter-choices";
 import { TaskLinkPicker } from "./task-link-picker";
 import * as Dialog from "@radix-ui/react-dialog";
 import { useRouter } from "next/navigation";
@@ -111,6 +112,50 @@ export function Timeline({
     dateStyle: "long",
     timeZone: "UTC",
   });
+  const [chosen, setChosen] = useState<Record<string, FilterChoice[]>>({});
+  function rememberChoice(
+    section: "owners" | "task_phases" | "phases",
+    choice: FilterChoice,
+  ) {
+    setChosen((current) => ({
+      ...current,
+      [section]: [
+        ...(current[section] ?? []).filter((opt) => opt.id !== choice.id),
+        choice,
+      ],
+    }));
+  }
+  function choose(
+    section: "owners" | "task_phases" | "phases",
+    choice: FilterChoice,
+  ) {
+    rememberChoice(section, choice);
+    if (section === "owners")
+      setFilters((current) => ({ ...current, owner: choice.id }));
+    else {
+      const key = section === "phases" ? "milestonePhases" : "taskPhases";
+      setFilters((current) => ({
+        ...current,
+        [key]: [...new Set([...current[key], choice.id])],
+      }));
+    }
+  }
+  function browseChoices(
+    section: "owners" | "task_phases" | "phases",
+    label: string,
+  ) {
+    return (
+      loadPage && (
+        <FilterChoices
+          section={section}
+          label={label}
+          locale={locale}
+          loadPage={loadPage}
+          select={(choice) => choose(section, choice)}
+        />
+      )
+    );
+  }
   const owners = new Map(
     data.items.flatMap((row) =>
       row.ownerId && row.owner ? [[row.ownerId, row.owner] as const] : [],
@@ -123,6 +168,8 @@ export function Timeline({
         : [],
     ),
   );
+  for (const opt of chosen.owners ?? []) owners.set(opt.id, opt.name);
+  for (const opt of chosen.task_phases ?? []) taskPhases.set(opt.id, opt.name);
   const invalidRange = !!(
     filters.from &&
     filters.to &&
@@ -196,26 +243,54 @@ export function Timeline({
       setSaving(false);
     }
   }
-  function order(row: Item, neighbor: Item) {
-    const day = row.date;
-    if (!day) return;
-    const ids = dayGroups.get(day)!.map((item) => item.id);
-    const current = ids.indexOf(row.id),
-      other = ids.indexOf(neighbor.id);
+  function move(row: Item, neighborId: string, place: "before" | "after") {
+    if (!row.date) return;
     void change(row.id, {
       kind: "move_day_item",
-      day,
-      expectedVersion: data.dayVersions[day] ?? 0,
-      neighborId: neighbor.id,
-      place: current < other ? "after" : "before",
+      day: row.date,
+      expectedVersion: data.dayVersions[row.date] ?? 0,
+      neighborId,
+      place,
     });
   }
+  function order(row: Item, neighbor: Item) {
+    const group = row.date ? dayGroups.get(row.date) : null;
+    if (group)
+      move(
+        row,
+        neighbor.id,
+        group.indexOf(row) < group.indexOf(neighbor) ? "after" : "before",
+      );
+  }
+  const filtersMatchQuery =
+    filters.search === (query.search ?? "") &&
+    filters.kind === (query.kind ?? "") &&
+    filters.status === (query.status ?? "") &&
+    filters.owner === (query.owner ?? "") &&
+    filters.from === (query.from ?? "") &&
+    filters.to === (query.to ?? "") &&
+    JSON.stringify(filters.taskPhases) ===
+      JSON.stringify(query.taskPhases ?? []) &&
+    JSON.stringify(filters.milestonePhases) ===
+      JSON.stringify(query.milestonePhases ?? []);
   function rows(items: Item[]) {
     return (
       <ol className="planning-timeline__rows">
         {items.map((row, index) => {
           const previous = items[index - 1],
             next = items[index + 1];
+          const priorId =
+            previous?.date === row.date
+              ? previous?.id
+              : filtersMatchQuery
+                ? row.neighbors?.previous
+                : null;
+          const nextId =
+            next?.date === row.date
+              ? next?.id
+              : filtersMatchQuery
+                ? row.neighbors?.following
+                : null;
           return (
             <li
               key={row.id}
@@ -441,20 +516,20 @@ export function Timeline({
                 row.status !== "complete" && <strong>{m.overdue}</strong>}
               {data.canEdit && row.date && (
                 <div className="planning-timeline__actions">
-                  {previous?.date === row.date && (
+                  {priorId && (
                     <button
                       disabled={busy}
                       aria-label={m.earlier + " · " + row.title}
-                      onClick={() => order(row, previous)}
+                      onClick={() => move(row, priorId, "before")}
                     >
                       {m.earlier}
                     </button>
                   )}
-                  {next?.date === row.date && (
+                  {nextId && (
                     <button
                       disabled={busy}
                       aria-label={m.later + " · " + row.title}
-                      onClick={() => order(row, next)}
+                      onClick={() => move(row, nextId, "after")}
                     >
                       {m.later}
                     </button>
@@ -477,7 +552,12 @@ export function Timeline({
         {label}
         <select
           value={filters[key]}
-          onChange={(e) => setFilters({ ...filters, [key]: e.target.value })}
+          onChange={(e) => {
+            const id = e.target.value;
+            if (key === "owner" && id && id !== "none") {
+              choose("owners", { id, name: options.get(id)! });
+            } else setFilters({ ...filters, [key]: id });
+          }}
         >
           <option value="">{m.all}</option>
           {[...options].map(([id, label]) => (
@@ -502,14 +582,18 @@ export function Timeline({
             <input
               type="checkbox"
               checked={filters[key].includes(id)}
-              onChange={(e) =>
-                setFilters({
-                  ...filters,
-                  [key]: e.target.checked
-                    ? [...filters[key], id]
-                    : filters[key].filter((value) => value !== id),
-                })
-              }
+              onChange={(e) => {
+                if (e.target.checked)
+                  choose(key === "taskPhases" ? "task_phases" : "phases", {
+                    id,
+                    name,
+                  });
+                else
+                  setFilters({
+                    ...filters,
+                    [key]: filters[key].filter((value) => value !== id),
+                  });
+              }}
             />
             {name}
           </label>
@@ -608,6 +692,7 @@ export function Timeline({
             m.owner,
             new Map([["none", m.unassigned], ...owners]),
           )}
+          {browseChoices("owners", m.owner)}
           <label>
             {m.from}
             <input
@@ -625,16 +710,19 @@ export function Timeline({
             />
           </label>
           {phaseChoices("taskPhases", m.taskPhase, taskPhases)}
+          {browseChoices("task_phases", m.taskPhase)}
           {phaseChoices(
             "milestonePhases",
             m.milestonePhase,
             new Map([
               ["none", m.unassigned],
+              ...(chosen.phases ?? []).map((p) => [p.id, p.name] as const),
               ...data.phases
                 .filter((p) => p.status !== "trashed")
                 .map((p) => [p.id, p.name] as const),
             ]),
           )}
+          {browseChoices("phases", m.milestonePhase)}
           {loadPage && (
             <button
               type="button"
@@ -725,7 +813,10 @@ export function Timeline({
         <details>
           <summary>{m.phases}</summary>
           {loadPage && (
-            <button disabled={busy} onClick={() => show({ section: "phases" })}>
+            <button
+              disabled={busy}
+              onClick={() => browse({ section: "phases" })}
+            >
               {m.browsePhases}
             </button>
           )}
@@ -744,7 +835,13 @@ export function Timeline({
                       aria-label={m.applyFilters + " · " + p.name}
                       disabled={busy}
                       onClick={() => {
-                        const selected = { ...blank, milestonePhases: [p.id] };
+                        rememberChoice("phases", p);
+                        const selected = {
+                          ...filters,
+                          milestonePhases: [
+                            ...new Set([...filters.milestonePhases, p.id]),
+                          ],
+                        };
                         setFilters(selected);
                         applyFilters(selected);
                       }}
