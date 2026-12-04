@@ -1344,6 +1344,10 @@ export const planningMilestones = pgTable(
       sql`(${table.lifecycle} = 'trashed') = (${table.trashedAt} IS NOT NULL)`,
     ),
     check("planning_milestones_version_positive", sql`${table.version} > 0`),
+    uniqueIndex("planning_milestones_wedding_id_unique_idx").on(
+      table.weddingId,
+      table.id,
+    ),
     index("planning_milestones_wedding_date_idx").on(
       table.weddingId,
       table.plannedDate,
@@ -1395,3 +1399,104 @@ export type PlanningTaskCollaboratorRow =
 export type PlanningTaskDependencyRow =
   typeof planningTaskDependencies.$inferSelect;
 export type PlanningMilestoneRow = typeof planningMilestones.$inferSelect;
+
+// Keep the wedding-local day order separate from record content and versions.
+// New entries sort after the last explicit ordering on that date.
+export const timelineDayOrders = pgTable(
+  "timeline_day_orders",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    day: date("day", { mode: "string" }).notNull(),
+    recordIds: uuid("record_ids").array().notNull(),
+    version: integer("version").notNull().default(1),
+  },
+  (table) => [
+    uniqueIndex("timeline_day_orders_wedding_day_idx").on(
+      table.weddingId,
+      table.day,
+    ),
+    check("timeline_day_orders_version_positive", sql`${table.version} > 0`),
+  ],
+);
+
+// The receipt survives removal of a generated record, so application retries
+// cannot resurrect a milestone that a couple deliberately removed.
+export const planningStarterEntries = pgTable(
+  "planning_starter_entries",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    entryKey: text("entry_key").notNull(),
+    recordId: uuid("record_id").notNull(),
+    templateVersion: integer("template_version").notNull(),
+    offsetDays: integer("offset_days"),
+    suggestedDate: date("suggested_date", { mode: "string" }),
+    customDate: boolean("custom_date").notNull().default(false),
+  },
+  (table) => [
+    uniqueIndex("planning_starter_entries_wedding_key_idx").on(
+      table.weddingId,
+      table.entryKey,
+    ),
+    uniqueIndex("planning_starter_entries_wedding_record_idx").on(
+      table.weddingId,
+      table.recordId,
+    ),
+  ],
+);
+
+export const planningDeletionRequests = pgTable(
+  "planning_deletion_requests",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    target: text("target").notNull(),
+    recordId: uuid("record_id").notNull(),
+    recordVersion: integer("record_version").notNull(),
+  },
+  (table) => [
+    uniqueIndex("planning_deletion_requests_wedding_record_version_idx").on(
+      table.weddingId,
+      table.target,
+      table.recordId,
+      table.recordVersion,
+    ),
+    check(
+      "planning_deletion_requests_target",
+      sql`${table.target} IN ('milestone','milestone_phase')`,
+    ),
+  ],
+);
+
+export const milestoneTaskLinks = pgTable(
+  "milestone_task_links",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    milestoneId: uuid("milestone_id").notNull(),
+    taskId: uuid("task_id").notNull(),
+  },
+  (table) => [
+    uniqueIndex("milestone_task_links_wedding_pair_idx").on(
+      table.weddingId,
+      table.milestoneId,
+      table.taskId,
+    ),
+    foreignKey({
+      name: "milestone_task_links_milestone_fk",
+      columns: [table.weddingId, table.milestoneId],
+      foreignColumns: [planningMilestones.weddingId, planningMilestones.id],
+    }).onDelete("cascade"),
+    foreignKey({
+      name: "milestone_task_links_task_fk",
+      columns: [table.weddingId, table.taskId],
+      foreignColumns: [planningTasks.weddingId, planningTasks.id],
+    }).onDelete("cascade"),
+  ],
+);

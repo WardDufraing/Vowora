@@ -93,11 +93,11 @@ describe("wedding workspace persistence", () => {
         expect(
           (await database.select({ value: count() }).from(auditEvents))[0]
             ?.value,
-        ).toBe(1);
+        ).toBe(7);
         expect(
           (await database.select({ value: count() }).from(outboxEvents))[0]
             ?.value,
-        ).toBe(1);
+        ).toBe(7);
 
         const missingActor = createUuidV7();
         await expect(
@@ -158,7 +158,7 @@ describe("wedding workspace persistence", () => {
           expect(
             (await database.select({ value: count() }).from(auditEvents))[0]
               ?.value,
-          ).toBe(1);
+          ).toBe(7);
           await expect(
             createCoupleWedding(
               database,
@@ -336,7 +336,7 @@ describe("wedding workspace persistence", () => {
         expect(
           (await database.select({ value: count() }).from(auditEvents))[0]
             ?.value,
-        ).toBe(2);
+        ).toBe(8);
 
         const stale = await authorizeWeddingServerOperation(
           { actorId },
@@ -360,7 +360,7 @@ describe("wedding workspace persistence", () => {
         expect(
           (await database.select({ value: count() }).from(auditEvents))[0]
             ?.value,
-        ).toBe(2);
+        ).toBe(8);
 
         await expect(
           authorizeWeddingServerOperation(

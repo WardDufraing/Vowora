@@ -34,3 +34,5 @@ Migration `0010_youthful_sebastian_shaw.sql` is additive. It adds three task-int
 ## Review and owner actions
 
 Draft PR #90 received an independent read-only review at `2132cac`. Its two medium findings (create-checklist contract mismatch and global activity-history limiting) and one low OpenAPI finding were fixed with regression coverage. The fresh rereview at `829c4ae` verified those corrections and identified unbounded work inside the otherwise correct per-task activity cap; that query now uses a bounded lateral lookup backed by a matching index, with explicit tenant and subject-type contaminant tests. A different fresh reviewer must re-check this material fix before owner merge. No deployment, provider configuration or persistent migration is part of this task.
+
+2026-11-29 — Owner waived further review and authorized merge of [PR #90](https://github.com/WardDufraing/Vowora/pull/90). Integrated main is `da9f3c6`. The final bounded-query fix at `7f4c587` did not receive independent re-review. This waiver applied only to 08-b.

@@ -2,20 +2,19 @@ import { and, asc, desc, eq, gt, inArray, isNull, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 
 import {
-  createAuditEventEnvelope,
-  createOutboxEventEnvelope,
   evaluateWeddingRecordPermission,
   parseWeddingMembership,
   type AuthorizedServerOperation,
 } from "@vowora/domain";
 
-import {
-  appendAuthorizedAuditEvent,
-  appendAuthorizedOutboxEvent,
-} from "./audit-outbox.js";
+import { emitPlanningEvent as emit } from "./planning-events.js";
 import {
   milestonePhases,
   auditEvents,
+  timelineDayOrders,
+  milestoneTaskLinks,
+  planningDeletionRequests,
+  planningStarterEntries,
   planningMilestones,
   planningTaskChecklistItems,
   planningTaskCollaborators,
@@ -31,6 +30,18 @@ import {
   type AuthorizedTenantTransaction,
   withAuthorizedTenantTransaction,
 } from "./tenant.js";
+import {
+  materializeStarterPlan,
+  starterCatalog,
+  starterLabel,
+  type PlanningLocale,
+  suggestedPlanningDate,
+} from "./planning-templates.js";
+import {
+  timelinePage,
+  type TimelineFilters,
+  type TimelinePosition,
+} from "./timeline-page.js";
 import { createUuidV7 } from "./uuid.js";
 import {
   DatabaseWeddingAuthorizationState,
@@ -67,41 +78,6 @@ function title(value: string, maximum: number) {
   if (!result || result.length > maximum)
     throw new PlanningUnavailableError("invalid");
   return result;
-}
-
-async function emit<HKT extends PgQueryResultHKT>(
-  call: AuthorizedTenantTransaction<PlanningDatabase<HKT>>,
-  eventType: string,
-  subjectType: string,
-  subjectId: string,
-  metadata: Record<string, unknown>,
-  now: Date,
-) {
-  const occurredAt = now.toISOString();
-  await appendAuthorizedAuditEvent(
-    call.authorization,
-    call.session,
-    createAuditEventEnvelope(call.authorization, {
-      eventId: createUuidV7(),
-      eventType,
-      schemaVersion: 1,
-      occurredAt,
-      subjectType,
-      subjectId,
-      metadata,
-    }),
-  );
-  await appendAuthorizedOutboxEvent(
-    call.authorization,
-    call.session,
-    createOutboxEventEnvelope(call.authorization, {
-      eventId: createUuidV7(),
-      eventType,
-      schemaVersion: 1,
-      occurredAt,
-      payload: { subjectId, ...metadata },
-    }),
-  );
 }
 
 function taskView(
@@ -628,6 +604,7 @@ export async function listPlanningWorkspace<HKT extends PgQueryResultHKT>(
 }
 
 export type CreatePlanningInput =
+  | { kind: "apply_starter_plan" }
   | { kind: "task_phase"; name: string; position: number }
   | { kind: "milestone_phase"; name: string; position: number }
   | {
@@ -748,12 +725,30 @@ async function assertTaskUpdateScope<HKT extends PgQueryResultHKT>(
   return { canViewWorkspace: false, membershipId: ownMembership.id } as const;
 }
 
+async function lockMilestonePhaseStatus<HKT extends PgQueryResultHKT>(
+  database: PlanningDatabase<HKT>,
+  weddingId: string,
+  phaseId: string,
+) {
+  const [phase] = await database
+    .select({ id: milestonePhases.id, status: milestonePhases.status })
+    .from(milestonePhases)
+    .where(
+      and(
+        eq(milestonePhases.id, phaseId),
+        eq(milestonePhases.weddingId, weddingId),
+      ),
+    )
+    .for("share")
+    .limit(1);
+  return phase?.status;
+}
+
 async function assertPhase<HKT extends PgQueryResultHKT>(
   database: PlanningDatabase<HKT>,
   weddingId: string,
   phaseId: string | null,
   kind: "task" | "milestone",
-  currentPhaseId: string | null = null,
 ) {
   if (!phaseId) return;
   if (kind === "task") {
@@ -767,17 +762,9 @@ async function assertPhase<HKT extends PgQueryResultHKT>(
     if (!phase) throw new PlanningUnavailableError("invalid");
     return;
   }
-  const [phase] = await database
-    .select({ id: milestonePhases.id, status: milestonePhases.status })
-    .from(milestonePhases)
-    .where(
-      and(
-        eq(milestonePhases.id, phaseId),
-        eq(milestonePhases.weddingId, weddingId),
-      ),
-    )
-    .limit(1);
-  if (!phase || (phase.status !== "active" && phaseId !== currentPhaseId))
+  if (
+    (await lockMilestonePhaseStatus(database, weddingId, phaseId)) !== "active"
+  )
     throw new PlanningUnavailableError("invalid");
 }
 
@@ -968,6 +955,23 @@ export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
       weddingId,
       input,
     );
+    if (input.kind === "apply_starter_plan") {
+      const created = await materializeStarterPlan(call, now);
+      if (created.length)
+        await emit(
+          call,
+          "planning.starter_plan_applied",
+          "wedding",
+          weddingId,
+          { templateVersion: 1, created },
+          now,
+        );
+      return {
+        recordType: "starter_plan" as const,
+        id: weddingId,
+        created: created.length,
+      };
+    }
     if (input.kind === "task_phase") {
       const [row] = await call.session
         .insert(taskPhases)
@@ -1124,7 +1128,95 @@ export async function createPlanningRecord<HKT extends PgQueryResultHKT>(
   });
 }
 
+async function readDayOrder<HKT extends PgQueryResultHKT>(
+  db: PlanningDatabase<HKT>,
+  weddingId: string,
+  day: string,
+) {
+  const result = await db.execute(sql`
+    SELECT items.id FROM (
+      SELECT id, created_at FROM planning_tasks WHERE wedding_id=${weddingId} AND lifecycle='active' AND due_date=${day}::date
+      UNION ALL SELECT id, created_at FROM planning_milestones WHERE wedding_id=${weddingId} AND lifecycle='active' AND planned_date=${day}::date
+    ) items LEFT JOIN timeline_day_orders o ON o.wedding_id=${weddingId} AND o.day=${day}::date
+    ORDER BY array_position(o.record_ids,items.id) NULLS LAST, items.created_at, items.id`);
+  return (result as unknown as { rows: { id: string }[] }).rows.map(
+    (row) => row.id,
+  );
+}
+
+async function updateDayMembership<HKT extends PgQueryResultHKT>(
+  db: PlanningDatabase<HKT>,
+  weddingId: string,
+  id: string,
+  oldDay: string | null,
+  newDay: string | null,
+) {
+  if (oldDay === newDay) return;
+  for (const day of [oldDay, newDay].filter((v): v is string => !!v).sort()) {
+    await db.execute(
+      sql`SELECT pg_advisory_xact_lock(hashtextextended(${weddingId + day},803))`,
+    );
+    if (day === oldDay) {
+      await db
+        .update(timelineDayOrders)
+        .set({
+          recordIds: sql`array_remove(${timelineDayOrders.recordIds},${id}::uuid)`,
+          version: sql`${timelineDayOrders.version}+1`,
+        })
+        .where(
+          and(
+            eq(timelineDayOrders.weddingId, weddingId),
+            eq(timelineDayOrders.day, day),
+          ),
+        );
+    } else {
+      const remaining = (await readDayOrder(db, weddingId, day)).filter(
+        (record) => record !== id,
+      );
+      const recordIds = [...remaining, id];
+      await db
+        .insert(timelineDayOrders)
+        .values({ day, weddingId, recordIds })
+        .onConflictDoUpdate({
+          target: [timelineDayOrders.weddingId, timelineDayOrders.day],
+          set: { recordIds, version: sql`${timelineDayOrders.version}+1` },
+        });
+    }
+  }
+}
+
 export type UpdatePlanningInput =
+  | {
+      kind: "move_day_item";
+      day: string;
+      expectedVersion: number;
+      neighborId: string;
+      place: "before" | "after";
+    }
+  | {
+      kind: "apply_suggested_date";
+      expectedVersion: number;
+      expectedWeddingDate: string;
+      suggestedDate: string;
+    }
+  | {
+      kind: "milestone_task_link";
+      taskId: string;
+      linked: boolean;
+      expectedVersion: number;
+    }
+  | {
+      kind: "order_day";
+      day: string;
+      expectedVersion: number;
+      recordIds: string[];
+    }
+  | {
+      kind: "request_permanent_deletion";
+      target: "milestone" | "milestone_phase";
+      expectedVersion: number;
+      confirmed: true;
+    }
   | {
       kind: "task_phase";
       expectedVersion: number;
@@ -1137,6 +1229,7 @@ export type UpdatePlanningInput =
       name: string;
       position: number;
       hidden: boolean;
+      confirmedAssignmentCount?: number;
       lifecycle: "active" | "trashed";
     }
   | {
@@ -1184,6 +1277,401 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
       resource: { kind: "existing", id: recordId },
       visibility: "wedding_shared",
     });
+    if (input.kind === "apply_suggested_date") {
+      const loaded = await new DatabaseWeddingAuthorizationState(
+        call.session,
+      ).loadWeddingMembership({
+        actorId: call.authorization.actorId,
+        weddingId,
+      });
+      if (
+        !loaded ||
+        !permission(
+          parseWeddingMembership(loaded.membership),
+          call.authorization.actorId,
+          weddingId,
+          "edit",
+          "workspace",
+        )
+      )
+        throw new PlanningUnavailableError("access_denied");
+      const [wedding] = await call.session
+        .select({ date: weddings.weddingDate })
+        .from(weddings)
+        .where(eq(weddings.id, weddingId))
+        .for("share");
+      const [entry] = await call.session
+        .select()
+        .from(planningStarterEntries)
+        .where(
+          and(
+            eq(planningStarterEntries.weddingId, weddingId),
+            eq(planningStarterEntries.recordId, recordId),
+          ),
+        );
+      if (
+        !wedding?.date ||
+        wedding.date !== input.expectedWeddingDate ||
+        entry?.offsetDays == null
+      )
+        throw new PlanningUnavailableError("conflict");
+      const date = suggestedPlanningDate(wedding.date, entry.offsetDays);
+      if (date !== input.suggestedDate)
+        throw new PlanningUnavailableError("conflict");
+      const [beforeTask] = await call.session
+        .select()
+        .from(planningTasks)
+        .where(
+          and(
+            eq(planningTasks.weddingId, weddingId),
+            eq(planningTasks.id, recordId),
+          ),
+        )
+        .for("update");
+      const version = input.expectedVersion + 1;
+      if (beforeTask) {
+        if (
+          beforeTask.version !== input.expectedVersion ||
+          beforeTask.lifecycle !== "active" ||
+          beforeTask.status === "complete" ||
+          entry.customDate
+        )
+          throw new PlanningUnavailableError("conflict");
+        const collaborators = await call.session
+          .select({ id: planningTaskCollaborators.membershipId })
+          .from(planningTaskCollaborators)
+          .where(
+            and(
+              eq(planningTaskCollaborators.weddingId, weddingId),
+              eq(planningTaskCollaborators.taskId, recordId),
+            ),
+          );
+        await call.session
+          .update(planningTasks)
+          .set({ dueDate: date, version, updatedAt: now })
+          .where(
+            and(
+              eq(planningTasks.weddingId, weddingId),
+              eq(planningTasks.id, recordId),
+            ),
+          );
+        await updateDayMembership(
+          call.session,
+          weddingId,
+          recordId,
+          beforeTask.dueDate,
+          date,
+        );
+        if (beforeTask.dueDate !== date)
+          await emit(
+            call,
+            "planning.task_due_date_changed",
+            "planning_task",
+            recordId,
+            {
+              previousDueDate: beforeTask.dueDate,
+              dueDate: date,
+              notifyOwnerMembershipId: beforeTask.ownerMembershipId,
+              notifyCollaboratorMembershipIds: collaborators.map(
+                (row) => row.id,
+              ),
+              version,
+            },
+            now,
+          );
+      } else {
+        const [before] = await call.session
+          .select()
+          .from(planningMilestones)
+          .where(
+            and(
+              eq(planningMilestones.weddingId, weddingId),
+              eq(planningMilestones.id, recordId),
+            ),
+          )
+          .for("update");
+        if (
+          !before ||
+          before.version !== input.expectedVersion ||
+          before.lifecycle !== "active"
+        )
+          throw new PlanningUnavailableError("conflict");
+        await call.session
+          .update(planningMilestones)
+          .set({ plannedDate: date, version, updatedAt: now })
+          .where(
+            and(
+              eq(planningMilestones.weddingId, weddingId),
+              eq(planningMilestones.id, recordId),
+            ),
+          );
+        await updateDayMembership(
+          call.session,
+          weddingId,
+          recordId,
+          before.plannedDate,
+          date,
+        );
+        if (before.plannedDate !== date)
+          await emit(
+            call,
+            "planning.milestone_date_changed",
+            "planning_milestone",
+            recordId,
+            {
+              previousPlannedDate: before.plannedDate,
+              plannedDate: date,
+              notifyPartnersAndLeadPlanner: true,
+              version,
+            },
+            now,
+          );
+      }
+      await call.session
+        .update(planningStarterEntries)
+        .set({ customDate: false, suggestedDate: date })
+        .where(
+          and(
+            eq(planningStarterEntries.weddingId, weddingId),
+            eq(planningStarterEntries.id, entry.id),
+          ),
+        );
+      return {
+        recordType: "suggested_date" as const,
+        id: recordId,
+        version: input.expectedVersion + 1,
+      };
+    }
+    if (input.kind === "milestone_task_link") {
+      const loaded = await new DatabaseWeddingAuthorizationState(
+        call.session,
+      ).loadWeddingMembership({
+        actorId: call.authorization.actorId,
+        weddingId,
+      });
+      if (
+        !loaded ||
+        !permission(
+          parseWeddingMembership(loaded.membership),
+          call.authorization.actorId,
+          weddingId,
+          "view",
+          "workspace",
+        )
+      )
+        throw new PlanningUnavailableError("access_denied");
+      const [task] = await call.session
+        .select({ id: planningTasks.id })
+        .from(planningTasks)
+        .where(
+          and(
+            eq(planningTasks.weddingId, weddingId),
+            eq(planningTasks.id, input.taskId),
+            eq(planningTasks.lifecycle, "active"),
+          ),
+        )
+        .for("share");
+      if (!task) throw new PlanningUnavailableError("invalid");
+      const [before] = await call.session
+        .select()
+        .from(planningMilestones)
+        .where(
+          and(
+            eq(planningMilestones.weddingId, weddingId),
+            eq(planningMilestones.id, recordId),
+          ),
+        )
+        .for("update");
+      if (
+        !before ||
+        before.version !== input.expectedVersion ||
+        before.lifecycle !== "active"
+      )
+        throw new PlanningUnavailableError("conflict");
+      const affected = input.linked
+        ? await call.session
+            .insert(milestoneTaskLinks)
+            .values({ weddingId, milestoneId: recordId, taskId: task.id })
+            .onConflictDoNothing()
+            .returning({ id: milestoneTaskLinks.taskId })
+        : await call.session
+            .delete(milestoneTaskLinks)
+            .where(
+              and(
+                eq(milestoneTaskLinks.weddingId, weddingId),
+                eq(milestoneTaskLinks.milestoneId, recordId),
+                eq(milestoneTaskLinks.taskId, task.id),
+              ),
+            )
+            .returning({ id: milestoneTaskLinks.taskId });
+      if (!affected.length)
+        return {
+          ...milestoneView(before, true),
+          recordType: "milestone" as const,
+        };
+      const [row] = await call.session
+        .update(planningMilestones)
+        .set({ version: before.version + 1, updatedAt: now })
+        .where(
+          and(
+            eq(planningMilestones.id, recordId),
+            eq(planningMilestones.weddingId, weddingId),
+          ),
+        )
+        .returning();
+      if (!row) throw new PlanningUnavailableError("conflict");
+      await emit(
+        call,
+        "planning.milestone_task_link_changed",
+        "planning_milestone",
+        recordId,
+        { taskId: task.id, linked: input.linked, version: row.version },
+        now,
+      );
+      return { ...milestoneView(row, true), recordType: "milestone" as const };
+    }
+    if (input.kind === "order_day" || input.kind === "move_day_item") {
+      const loaded = await new DatabaseWeddingAuthorizationState(
+        call.session,
+      ).loadWeddingMembership({
+        actorId: call.authorization.actorId,
+        weddingId,
+      });
+      if (
+        !loaded ||
+        !permission(
+          parseWeddingMembership(loaded.membership),
+          call.authorization.actorId,
+          weddingId,
+          "edit",
+          "workspace",
+        )
+      )
+        throw new PlanningUnavailableError("access_denied");
+      await call.session.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${weddingId + input.day}, 803))`,
+      );
+      const [previous] = await call.session
+        .select()
+        .from(timelineDayOrders)
+        .where(
+          and(
+            eq(timelineDayOrders.weddingId, weddingId),
+            eq(timelineDayOrders.day, input.day),
+          ),
+        );
+      if ((previous?.version ?? 0) !== input.expectedVersion)
+        throw new PlanningUnavailableError("conflict");
+      const ordered = await readDayOrder(call.session, weddingId, input.day);
+      let ids: string[];
+      if (input.kind === "order_day") {
+        ids = uniqueIds(input.recordIds, 10000);
+        const members = new Set(ordered);
+        if (
+          ids.length < 2 ||
+          !ids.includes(recordId) ||
+          ids.length !== ordered.length ||
+          ids.some((id) => !members.has(id))
+        )
+          throw new PlanningUnavailableError("conflict");
+      } else {
+        if (
+          !ordered.includes(recordId) ||
+          !ordered.includes(input.neighborId) ||
+          input.neighborId === recordId
+        )
+          throw new PlanningUnavailableError("conflict");
+        ids = ordered.filter((id) => id !== recordId);
+        ids.splice(
+          ids.indexOf(input.neighborId) + (input.place === "after" ? 1 : 0),
+          0,
+          recordId,
+        );
+      }
+      const version = input.expectedVersion + 1;
+      await call.session
+        .insert(timelineDayOrders)
+        .values({ weddingId, day: input.day, recordIds: ids, version })
+        .onConflictDoUpdate({
+          target: [timelineDayOrders.weddingId, timelineDayOrders.day],
+          set: { recordIds: ids, version },
+        });
+      return { recordType: "day_order" as const, id: recordId, version };
+    }
+    if (input.kind === "request_permanent_deletion") {
+      if (input.confirmed !== true)
+        throw new PlanningUnavailableError("invalid");
+      const [row] =
+        input.target === "milestone"
+          ? await call.session
+              .select({
+                version: planningMilestones.version,
+                lifecycle: planningMilestones.lifecycle,
+                trashedAt: planningMilestones.trashedAt,
+              })
+              .from(planningMilestones)
+              .where(
+                and(
+                  eq(planningMilestones.weddingId, weddingId),
+                  eq(planningMilestones.id, recordId),
+                ),
+              )
+              .for("update")
+          : await call.session
+              .select({
+                version: milestonePhases.version,
+                lifecycle: milestonePhases.status,
+                trashedAt: milestonePhases.trashedAt,
+              })
+              .from(milestonePhases)
+              .where(
+                and(
+                  eq(milestonePhases.weddingId, weddingId),
+                  eq(milestonePhases.kind, "custom"),
+                  eq(milestonePhases.id, recordId),
+                ),
+              )
+              .for("update");
+      if (
+        !row ||
+        row.lifecycle !== "trashed" ||
+        row.version !== input.expectedVersion ||
+        !row.trashedAt ||
+        now.getTime() >= row.trashedAt.getTime() + 30 * 86400000
+      )
+        throw new PlanningUnavailableError("conflict");
+      const eventType = "planning.permanent_deletion_requested";
+      const subjectType =
+        input.target === "milestone" ? "planning_milestone" : "milestone_phase";
+      const [receipt] = await call.session
+        .insert(planningDeletionRequests)
+        .values({
+          weddingId,
+          target: input.target,
+          recordId,
+          recordVersion: row.version,
+        })
+        .onConflictDoNothing()
+        .returning({ id: planningDeletionRequests.id });
+      if (receipt)
+        await emit(
+          call,
+          eventType,
+          subjectType,
+          recordId,
+          {
+            target: input.target,
+            version: row.version,
+            trashedAt: row.trashedAt.toISOString(),
+          },
+          now,
+        );
+      return {
+        recordType: "deletion_request" as const,
+        id: recordId,
+        version: row.version,
+      };
+    }
     if (input.kind === "task_phase") {
       const [row] = await call.session
         .update(taskPhases)
@@ -1290,6 +1778,14 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
           affectedMilestones = count;
         }
       }
+      // Check the trigger's actual effect before commit. A stale preview rolls
+      // back both the phase transition and every assignment it changed.
+      if (
+        previous.status !== "trashed" &&
+        row.status === "trashed" &&
+        input.confirmedAssignmentCount !== affectedMilestones
+      )
+        throw new PlanningUnavailableError("conflict");
       const events: Array<[string, Record<string, unknown>]> = [];
       if (previous.name !== row.name)
         events.push([
@@ -1525,6 +2021,23 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
             notifyOwnerMembershipId: row.ownerMembershipId,
           },
         ]);
+      await updateDayMembership(
+        call.session,
+        weddingId,
+        recordId,
+        previous.lifecycle === "active" ? previous.dueDate : null,
+        row.lifecycle === "active" ? row.dueDate : null,
+      );
+      if (previous.dueDate !== row.dueDate)
+        await call.session
+          .update(planningStarterEntries)
+          .set({ customDate: true })
+          .where(
+            and(
+              eq(planningStarterEntries.weddingId, weddingId),
+              eq(planningStarterEntries.recordId, row.id),
+            ),
+          );
       if (previous.dueDate !== row.dueDate)
         events.push([
           "planning.task_due_date_changed",
@@ -1630,6 +2143,11 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
         recordType: "task" as const,
       };
     }
+    // Phase trash/restore locks the phase before modifying its milestones.
+    // Keep that order for edits, including edits that retain the assignment.
+    const phaseStatus = input.phaseId
+      ? await lockMilestonePhaseStatus(call.session, weddingId, input.phaseId)
+      : null;
     const [previous] = await call.session
       .select()
       .from(planningMilestones)
@@ -1662,13 +2180,12 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
           input.status !== previous.status))
     )
       throw new PlanningUnavailableError("invalid");
-    await assertPhase(
-      call.session,
-      weddingId,
-      input.phaseId,
-      "milestone",
-      previous.phaseId,
-    );
+    if (
+      input.phaseId &&
+      phaseStatus !== "active" &&
+      !(phaseStatus === "hidden" && input.phaseId === previous.phaseId)
+    )
+      throw new PlanningUnavailableError("invalid");
     const [row] = await call.session
       .update(planningMilestones)
       .set({
@@ -1693,6 +2210,23 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
       .returning();
     if (!row) throw new PlanningUnavailableError("conflict");
     const events: Array<[string, Record<string, unknown>]> = [];
+    await updateDayMembership(
+      call.session,
+      weddingId,
+      recordId,
+      previous.lifecycle === "active" ? previous.plannedDate : null,
+      row.lifecycle === "active" ? row.plannedDate : null,
+    );
+    if (previous.plannedDate !== row.plannedDate)
+      await call.session
+        .update(planningStarterEntries)
+        .set({ customDate: true })
+        .where(
+          and(
+            eq(planningStarterEntries.weddingId, weddingId),
+            eq(planningStarterEntries.recordId, row.id),
+          ),
+        );
     if (previous.plannedDate !== row.plannedDate)
       events.push([
         "planning.milestone_date_changed",
@@ -1729,4 +2263,339 @@ export async function updatePlanningRecord<HKT extends PgQueryResultHKT>(
       throw new PlanningUnavailableError("conflict");
     throw error;
   });
+}
+
+export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
+  database: PlanningDatabase<HKT>,
+  input: {
+    actorId: string;
+    weddingId: string;
+    locale?: PlanningLocale;
+    filters?: TimelineFilters;
+    after?: TimelinePosition;
+    expectedScope?: string;
+    expectedToday?: string;
+  },
+  now = new Date(),
+) {
+  const { actorId, weddingId, locale = "en" } = input;
+  return database.transaction(
+    async (session) => {
+      const loaded = await new DatabaseWeddingAuthorizationState(
+        session,
+      ).loadWeddingMembership(input);
+      if (
+        !loaded ||
+        (input.expectedScope &&
+          input.expectedScope !== loaded.permissionScopeVersion)
+      )
+        throw new PlanningUnavailableError("access_denied");
+      const membership = parseWeddingMembership(loaded.membership);
+      const workspace = permission(
+        membership,
+        actorId,
+        weddingId,
+        "view",
+        "workspace",
+      );
+      const assigned = permission(
+        membership,
+        actorId,
+        weddingId,
+        "view",
+        "assigned",
+      );
+      if (!workspace && !assigned)
+        throw new PlanningUnavailableError("access_denied");
+      const canEdit = permission(
+        membership,
+        actorId,
+        weddingId,
+        "edit",
+        "workspace",
+      );
+      const [wedding] = await session
+        .select({ date: weddings.weddingDate, zone: weddings.timeZone })
+        .from(weddings)
+        .where(eq(weddings.id, weddingId));
+      if (!wedding) throw new PlanningUnavailableError("access_denied");
+      const today = weddingLocalDate(now, wedding.zone);
+      if (input.expectedToday && input.expectedToday !== today)
+        throw new PlanningUnavailableError("conflict");
+      const filters = input.filters ?? {};
+      const page = await timelinePage(session, {
+        actorId,
+        weddingId,
+        workspace,
+        canEdit,
+        today,
+        locale,
+        filters,
+        after: input.after,
+      });
+      const tasks = await session
+        .select({
+          id: planningTasks.id,
+          title: planningTasks.title,
+          description: planningTasks.description,
+          date: planningTasks.dueDate,
+          status: planningTasks.status,
+          phaseId: planningTasks.phaseId,
+          phase: taskPhases.name,
+          ownerId: weddingMemberships.id,
+          owner: user.name,
+          version: planningTasks.version,
+          createdAt: planningTasks.createdAt,
+        })
+        .from(planningTasks)
+        .leftJoin(
+          weddingMemberships,
+          eq(weddingMemberships.id, planningTasks.ownerMembershipId),
+        )
+        .leftJoin(user, eq(user.id, weddingMemberships.actorId))
+        .leftJoin(taskPhases, eq(taskPhases.id, planningTasks.phaseId))
+        .where(
+          and(
+            inArray(planningTasks.id, page.ids),
+            eq(planningTasks.weddingId, weddingId),
+            eq(planningTasks.lifecycle, "active"),
+            workspace ? undefined : eq(weddingMemberships.actorId, actorId),
+          ),
+        );
+      const milestones = workspace
+        ? await session
+            .select({
+              id: planningMilestones.id,
+              title: planningMilestones.title,
+              description: planningMilestones.description,
+              date: planningMilestones.plannedDate,
+              status: planningMilestones.status,
+              phaseId: planningMilestones.phaseId,
+              phase: milestonePhases.name,
+              lifecycle: planningMilestones.lifecycle,
+              version: planningMilestones.version,
+              createdAt: planningMilestones.createdAt,
+              trashedAt: planningMilestones.trashedAt,
+            })
+            .from(planningMilestones)
+            .leftJoin(
+              milestonePhases,
+              eq(milestonePhases.id, planningMilestones.phaseId),
+            )
+            .where(
+              and(
+                eq(planningMilestones.weddingId, weddingId),
+                inArray(planningMilestones.id, page.ids),
+              ),
+            )
+        : [];
+      const phases = workspace
+        ? await session
+            .select({
+              id: milestonePhases.id,
+              name: milestonePhases.name,
+              kind: milestonePhases.kind,
+              status: milestonePhases.status,
+              trashedAt: milestonePhases.trashedAt,
+              assignedCount: sql<number>`(SELECT count(*)::integer FROM planning_milestones pm WHERE pm.wedding_id=${weddingId} AND pm.phase_id=${milestonePhases.id})`,
+              position: milestonePhases.position,
+              version: milestonePhases.version,
+            })
+            .from(milestonePhases)
+            .where(
+              and(
+                eq(milestonePhases.weddingId, weddingId),
+                filters.section === "phases" || filters.section === "trash"
+                  ? inArray(milestonePhases.id, page.ids)
+                  : sql`${milestonePhases.status} <> 'trashed'`,
+              ),
+            )
+            .orderBy(asc(milestonePhases.position), asc(milestonePhases.name))
+            .limit(50)
+        : [];
+      // Assigned-only viewers need provenance for exactly the tasks returned
+      // above (including localization), never the wedding-wide template set.
+      const provenance =
+        workspace || tasks.length
+          ? await session
+              .select()
+              .from(planningStarterEntries)
+              .where(
+                and(
+                  eq(planningStarterEntries.weddingId, weddingId),
+                  workspace
+                    ? undefined
+                    : inArray(
+                        planningStarterEntries.recordId,
+                        tasks.map((task) => task.id),
+                      ),
+                ),
+              )
+          : [];
+      const entriesById = new Map(
+        provenance.map((entry) => [entry.recordId, entry]),
+      );
+      const titleFor = (id: string, title: string) =>
+        starterLabel(title, entriesById.get(id)?.entryKey, locale);
+      const phaseLabels = new Map(
+        phases.map((phase) => [
+          phase.id,
+          phase.kind === "suggested"
+            ? titleFor(phase.id, phase.name)
+            : phase.name,
+        ]),
+      );
+      const suggestion = (id: string) => {
+        const entry = entriesById.get(id);
+        return entry?.offsetDays != null && wedding.date
+          ? {
+              date: suggestedPlanningDate(wedding.date, entry.offsetDays),
+              custom: entry.customDate,
+            }
+          : null;
+      };
+      const milestoneIds = milestones
+        .filter((m) => m.lifecycle === "active")
+        .map((m) => m.id);
+      const linkResult = milestoneIds.length
+        ? await session.execute(sql`
+        SELECT m.id AS "milestoneId", l.id AS "taskId", l.title, l.total FROM planning_milestones m
+        CROSS JOIN LATERAL (
+          SELECT t.id,t.title,count(*) over()::int total FROM milestone_task_links edge
+          JOIN planning_tasks t ON edge.task_id=t.id AND t.wedding_id=edge.wedding_id AND t.lifecycle='active'
+          WHERE edge.wedding_id=m.wedding_id AND edge.milestone_id=m.id
+          ORDER BY t.title,t.id LIMIT 8
+        ) l WHERE m.wedding_id=${weddingId} AND ${inArray(sql`m.id`, milestoneIds)}`)
+        : null;
+      const linkRows =
+        (
+          linkResult as unknown as {
+            rows: {
+              milestoneId: string;
+              taskId: string;
+              title: string;
+              total: number;
+            }[];
+          } | null
+        )?.rows ?? [];
+      const links = new Map<string, Array<{ id: string; title: string }>>();
+      const linkCounts = new Map<string, number>();
+      for (const link of linkRows) {
+        const records = links.get(link.milestoneId) ?? [];
+        records.push({
+          id: link.taskId,
+          title: titleFor(link.taskId, link.title),
+        });
+        links.set(link.milestoneId, records);
+        linkCounts.set(link.milestoneId, link.total);
+      }
+      const dates = [
+        ...new Set(
+          [
+            ...tasks.map((t) => t.date),
+            ...milestones.map((m) => m.date),
+          ].filter((d): d is string => !!d),
+        ),
+      ];
+      const dayOrders =
+        canEdit && dates.length
+          ? await session
+              .select({
+                day: timelineDayOrders.day,
+                version: timelineDayOrders.version,
+              })
+              .from(timelineDayOrders)
+              .where(
+                and(
+                  eq(timelineDayOrders.weddingId, weddingId),
+                  inArray(timelineDayOrders.day, dates),
+                ),
+              )
+          : [];
+      const active = [
+        ...tasks.map((row) => ({ ...row, kind: "task" as const })),
+        ...milestones
+          .filter((row) => row.lifecycle === "active")
+          .map((row) => ({
+            ...row,
+            kind: "milestone" as const,
+            owner: null,
+            ownerId: null,
+          })),
+      ];
+      const positions = new Map(page.ids.map((id, i) => [id, i]));
+      active.sort((a, b) => positions.get(a.id)! - positions.get(b.id)!);
+      const canRequest = (trashedAt: Date | null) =>
+        !!trashedAt && now.getTime() < trashedAt.getTime() + 30 * 86400000;
+      return {
+        next: page.next,
+        options: page.options,
+        scope: loaded.permissionScopeVersion,
+        today,
+        canEdit,
+        weddingDate: wedding.date,
+        canApplyStarter:
+          canEdit &&
+          starterCatalog.some(
+            (entry) =>
+              (entry.kind === "task" || !!wedding.date) &&
+              !provenance.some((row) => row.entryKey === entry.key),
+          ),
+        draftMilestones:
+          workspace && !wedding.date
+            ? starterCatalog
+                .filter(
+                  (entry) =>
+                    entry.kind === "milestone" &&
+                    !provenance.some((row) => row.entryKey === entry.key),
+                )
+                .map((entry) => starterLabel(entry.title, entry.key, locale))
+            : [],
+        items: active.map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          title: titleFor(row.id, row.title),
+          description: row.description,
+          date: row.date,
+          status: row.status as PlanningTaskStatus,
+          phaseId: row.phaseId,
+          phase: (row.phaseId && phaseLabels.get(row.phaseId)) ?? row.phase,
+          owner: row.owner,
+          ownerId: row.ownerId,
+          suggestion: suggestion(row.id),
+          neighbors:
+            canEdit && row.date ? (page.neighbors.get(row.id) ?? null) : null,
+          linkedTaskCount: linkCounts.get(row.id) ?? 0,
+          linkedTasks: links.get(row.id) ?? [],
+          version: row.version,
+        })),
+        dayVersions: canEdit
+          ? Object.fromEntries(dayOrders.map((row) => [row.day, row.version]))
+          : {},
+        phases: phases
+          .filter((row) => row.status !== "trashed" || canEdit)
+          .map((row) => ({
+            id: row.id,
+            name: phaseLabels.get(row.id) ?? row.name,
+            kind: row.kind,
+            status: row.status,
+            position: row.position,
+            version: row.version,
+            assignedCount: row.assignedCount,
+            canRequest: canRequest(row.trashedAt),
+          })),
+        trashedMilestones: canEdit
+          ? milestones
+              .filter((row) => row.lifecycle === "trashed")
+              .map((row) => ({
+                id: row.id,
+                title: titleFor(row.id, row.title),
+                version: row.version,
+                canRequest: canRequest(row.trashedAt),
+              }))
+          : [],
+      };
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }
