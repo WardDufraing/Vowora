@@ -47,10 +47,19 @@ export const contactFieldsSchema = z.strictObject({
   visibility: z.enum(["shared", "private"]),
 });
 
+const appointedMembershipIds = z
+  .array(z.uuidv7())
+  .max(100)
+  .refine((ids) => new Set(ids).size === ids.length)
+  .describe(
+    "Wedding membership IDs appointed by the contact owner. Omit on update to preserve appointments; send an empty array to revoke all.",
+  );
 export const createContactSchema = contactFieldsSchema.extend({
   requestId: z.uuid(),
+  appointedMembershipIds: appointedMembershipIds.optional(),
 });
 export const updateContactSchema = contactFieldsSchema.extend({
+  appointedMembershipIds: appointedMembershipIds.optional(),
   expectedVersion: z.int().positive(),
 });
 export const archiveContactSchema = z.strictObject({
@@ -60,6 +69,10 @@ export const contactViewSchema = contactFieldsSchema.extend({
   id: z.uuidv7(),
   version: z.int().positive(),
   archived: z.boolean(),
+  isOwner: z.boolean(),
+  appointedMembershipIds: appointedMembershipIds
+    .optional()
+    .describe("Owner-only detail or mutation result."),
 });
 export const contactQuerySchema = z.strictObject({
   search: text(200).optional(),

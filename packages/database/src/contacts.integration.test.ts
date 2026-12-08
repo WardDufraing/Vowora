@@ -194,11 +194,6 @@ describe("wedding contact records", () => {
         ],
       });
       const other = await create(actor.outsider, foreignWeddingId);
-      const privateId = (await create(actor.partner, weddingId)).id;
-      await db
-        .update(tables.weddingContacts)
-        .set({ visibility: "private" })
-        .where(eq(tables.weddingContacts.id, privateId));
       const list = (
         q: { search?: string; type?: string; duplicateOf?: string },
         a = actor.partner,
@@ -219,7 +214,7 @@ describe("wedding contact records", () => {
         (await list({ search: "Synthetic", type: "quartet" })).items,
       ).toHaveLength(4);
       expect((await list({ search: "%" })).items).toHaveLength(0);
-      for (const id of [privateId, other.id]) {
+      for (const id of [other.id]) {
         await expect(
           readContact(db, actor.partner, weddingId, id),
         ).rejects.toMatchObject({ reason: "unavailable" });
@@ -230,13 +225,188 @@ describe("wedding contact records", () => {
           operation(db, actor.partner, weddingId, id),
         ).rejects.toThrow();
       }
-      await expect(list({}, actor.helper)).rejects.toMatchObject({
-        reason: "unavailable",
-      });
+      expect((await list({}, actor.helper)).items).toEqual([]);
       await expect(list({}, actor.outsider)).rejects.toMatchObject({
         reason: "unavailable",
       });
       await expect(operation(db, actor.helper, weddingId)).rejects.toThrow();
+    });
+  });
+  it("applies the owner's appointments to private records, current permissions, duplicate sources and pages", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      async function member(role: "helper" | "partner", edit: boolean) {
+        const id = createUuidV7();
+        await db.insert(tables.user).values({
+          id,
+          name: "Member",
+          email: id + "@example.test",
+          emailVerified: true,
+        });
+        const [row] = await db
+          .insert(tables.weddingMemberships)
+          .values({
+            weddingId,
+            actorId: id,
+            role,
+            permissionOverrides: edit
+              ? [
+                  {
+                    area: "contacts",
+                    action: "edit",
+                    effect: "allow",
+                    scope: "explicitly_shared",
+                  },
+                ]
+              : [],
+          })
+          .returning();
+        return row!;
+      }
+      const owner = await member("helper", true),
+        appointed = await member("helper", true),
+        partner2 = await member("partner", false);
+      const privateFields = {
+        ...fields,
+        visibility: "private" as const,
+        types: ["vendor"],
+      };
+      const make = async () =>
+        createContact(db, await operation(db, owner.actorId, weddingId), {
+          ...privateFields,
+          appointedMembershipIds: [appointed.id],
+          requestId: randomUUID(),
+        });
+      const a = await make(),
+        b = await make();
+      const list = (actorId: string, duplicateOf?: string) =>
+        listContacts(db, {
+          actorId,
+          weddingId,
+          query: { search: "example.test", limit: 10, duplicateOf },
+        });
+      const update = async (
+        actorId: string,
+        expectedVersion: number,
+        patch: Partial<import("@vowora/contracts").UpdateContact> = {},
+      ) =>
+        changeContact(db, await operation(db, actorId, weddingId, b.id), b.id, {
+          kind: "update",
+          input: { ...privateFields, expectedVersion, ...patch },
+        });
+      expect(
+        await readContact(db, owner.actorId, weddingId, b.id),
+      ).toMatchObject({
+        isOwner: true,
+        appointedMembershipIds: [appointed.id],
+      });
+      for (const id of [actor.partner, partner2.actorId, appointed.actorId]) {
+        expect((await list(id)).items.map((item) => item.id)).toEqual([
+          a.id,
+          b.id,
+        ]);
+        expect((await list(id, a.id)).items.map((item) => item.id)).toEqual([
+          b.id,
+        ]);
+        const detail = await readContact(db, id, weddingId, b.id);
+        expect(detail).toMatchObject({ isOwner: false });
+        expect(detail).not.toHaveProperty("appointedMembershipIds");
+        await expect(
+          update(id, 1, { visibility: "shared" }),
+        ).rejects.toMatchObject({ reason: "unavailable" });
+        await expect(
+          update(id, 1, { appointedMembershipIds: [] }),
+        ).rejects.toMatchObject({ reason: "unavailable" });
+      }
+      expect((await list(actor.helper)).items).toEqual([]);
+      await expect(list(actor.helper, b.id)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await expect(
+        readContact(db, actor.helper, weddingId, b.id),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      await expect(
+        operation(db, actor.helper, weddingId, b.id),
+      ).rejects.toThrow();
+      const [foreignMember] = await db
+        .select()
+        .from(tables.weddingMemberships)
+        .where(eq(tables.weddingMemberships.weddingId, foreignWeddingId));
+      await expect(
+        update(owner.actorId, 1, {
+          appointedMembershipIds: [foreignMember!.id],
+        }),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      expect(
+        await update(appointed.actorId, 1, { company: "Changed" }),
+      ).toMatchObject({ version: 2 });
+      const page = await listContacts(db, {
+        actorId: appointed.actorId,
+        weddingId,
+        query: { limit: 1 },
+      });
+      expect(page.next).toBe(a.id);
+      const previouslyAllowed = await operation(
+        db,
+        appointed.actorId,
+        weddingId,
+        b.id,
+      );
+      await update(owner.actorId, 2, { appointedMembershipIds: [] });
+      expect(
+        (
+          await listContacts(db, {
+            actorId: appointed.actorId,
+            weddingId,
+            query: { limit: 1 },
+            page: { afterId: page.next!, scope: page.scope },
+          })
+        ).items,
+      ).toEqual([]);
+      expect((await list(appointed.actorId, a.id)).items).toEqual([]);
+      await expect(list(appointed.actorId, b.id)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await expect(
+        changeContact(db, previouslyAllowed, b.id, {
+          kind: "archive",
+          input: { expectedVersion: 3 },
+        }),
+      ).rejects.toThrow();
+      expect(
+        await update(owner.actorId, 3, { visibility: "shared" }),
+      ).toMatchObject({ visibility: "shared", version: 4 });
+      await expect(
+        update(actor.partner, 4, { visibility: "private" }),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      expect(await update(owner.actorId, 4)).toMatchObject({
+        visibility: "private",
+        version: 5,
+      });
+      await db
+        .update(tables.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            { area: "contacts", action: "view", effect: "deny" },
+          ],
+        })
+        .where(eq(tables.weddingMemberships.id, appointed.id));
+      await expect(
+        readContact(db, appointed.actorId, weddingId, a.id),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      await expect(
+        update(owner.actorId, 5, { appointedMembershipIds: [appointed.id] }),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      expect(await db.select().from(tables.auditEvents)).toHaveLength(0);
+      const notices = await db.select().from(tables.outboxEvents);
+      expect(notices).toHaveLength(3);
+      expect(
+        notices.every(
+          (event) => event.eventType === "contact.appointments_changed",
+        ),
+      ).toBe(true);
+      expect(JSON.stringify(notices)).not.toContain("example.test");
     });
   });
   it("requires the current wedding assignment of an organization member, including when a previously issued capability is used", async () => {
@@ -322,6 +492,22 @@ describe("wedding contact records", () => {
         await operation(db, a.planner, weddingId),
         { ...fields, types: ["vendor"], requestId: randomUUID() },
       );
+      const hidden = await createContact(
+        db,
+        await operation(db, actor.partner, weddingId),
+        {
+          ...fields,
+          types: ["guest"],
+          visibility: "private",
+          requestId: randomUUID(),
+        },
+      );
+      await expect(
+        readContact(db, a.planner, weddingId, hidden.id),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      await expect(
+        operation(db, a.planner, weddingId, hidden.id),
+      ).rejects.toThrow();
       const collection = (actorId: string, duplicateOf?: string) =>
         listContacts(db, {
           actorId,

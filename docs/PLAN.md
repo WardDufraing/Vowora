@@ -50,7 +50,7 @@
 | 08-a | Task and milestone domain | 07-c | Done | [Brief](steps/08-a.md) |
 | 08-b | Task interactions and dependencies | 08-a | Done (owner review waiver) | [Brief](steps/08-b.md) |
 | 08-c | Timeline views and reusable templates | 08-b | Done | [Brief](steps/08-c.md) |
-| 09-a | Contact records and visibility | 08-c | Blocked (private audience and visibility-change authority) | [Brief](steps/09-a.md) |
+| 09-a | Contact records and visibility | 08-c | In review | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a | Not started | [Brief](steps/09-b.md) |
 | 09-c | Contact screens and permission tests | 09-b | Not started | [Brief](steps/09-c.md) |
 | 10-a | Guest groups and confirmation | 09-c | Not started | [Brief](steps/10-a.md) |

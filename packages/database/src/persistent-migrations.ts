@@ -71,6 +71,7 @@ const contactMutableColumns = [
 const allApplicationTables = [
   "schema_metadata",
   "wedding_contacts",
+  "contact_appointments",
   ...appendOnlyTables,
   ...authTables,
   ...weddingMutableTables,
@@ -156,6 +157,8 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
   if ((plannerPrivateTables as readonly string[]).includes(tableName)) {
     return new Set(["SELECT", "INSERT"]);
   }
+  if (tableName === "contact_appointments")
+    return new Set(["SELECT", "INSERT", "DELETE"]);
   if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
   if ((planningTables as readonly string[]).includes(tableName)) {
     return new Set([
@@ -297,6 +300,8 @@ function expectedColumnPrivileges(
         : []),
     ]);
   }
+  if (tableName === "contact_appointments")
+    return new Set(["SELECT", "INSERT"]);
   if (tableName === "wedding_contacts")
     return new Set([
       "SELECT",
@@ -596,6 +601,9 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE ${plannerPrivate} TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE "wedding_contacts" TO ${role}`,
@@ -1094,7 +1102,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 31) {
+  if (allApplicationTables.length !== 32) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

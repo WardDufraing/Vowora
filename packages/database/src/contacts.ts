@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, eq, gt, ne, or, sql } from "drizzle-orm";
+import { and, eq, gt, ne, or, inArray, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
   archiveContactSchema,
@@ -16,8 +16,14 @@ import {
   parseWeddingMembership,
   type AuthorizedServerOperation,
   type WeddingMembership,
+  type RecordRelationship,
+  createOutboxEventEnvelope,
 } from "@vowora/domain";
-import { weddingContacts as contacts } from "./schema.js";
+import {
+  weddingContacts as contacts,
+  contactAppointments as appointments,
+  weddingMemberships,
+} from "./schema.js";
 import {
   DatabaseWeddingAuthorizationState,
   type WeddingDatabase,
@@ -26,6 +32,9 @@ import {
   assertAuthorizedRepositoryCall,
   withAuthorizedTenantTransaction,
 } from "./tenant.js";
+import { appendAuthorizedOutboxEvent } from "./audit-outbox.js";
+import { createUuidV7 } from "./uuid.js";
+import type { AuthorizedTenantTransaction } from "./tenant.js";
 import { emitPlanningEvent } from "./planning-events.js";
 
 export class ContactError extends Error {
@@ -34,13 +43,17 @@ export class ContactError extends Error {
   }
 }
 
-function permits(member: WeddingMembership, action: "view" | "edit") {
+function permits(
+  member: WeddingMembership,
+  action: "view" | "edit",
+  relationship: RecordRelationship,
+) {
   return evaluateWeddingRecordPermission(member, {
     actorId: member.actorId,
     weddingId: member.weddingId,
     area: "contacts",
     action,
-    relationship: "workspace",
+    relationship,
     visibility: "wedding_shared",
   }).allowed;
 }
@@ -55,17 +68,46 @@ async function audience<HKT extends PgQueryResultHKT>(
   ).loadWeddingMembership({ actorId, weddingId });
   if (!loaded) throw new ContactError("unavailable");
   const member = parseWeddingMembership(loaded.membership);
-  if (!permits(member, "view")) throw new ContactError("unavailable");
+  if (
+    !["workspace", "explicitly_shared", "assigned"].some((rel) =>
+      permits(member, "view", rel as RecordRelationship),
+    )
+  )
+    throw new ContactError("unavailable");
   return { member, scope: loaded.permissionScopeVersion };
 }
 
-// Every read surface (including the duplicate source), replay and existing-record
-// mutation uses the same server-owned visibility and lifecycle predicate.
-function visible(member: WeddingMembership) {
+function ownerRelationship(member: WeddingMembership, action: "view" | "edit") {
+  return permits(member, action, "assigned")
+    ? ("assigned" as const)
+    : ("explicitly_shared" as const);
+}
+
+// A Private contact is a record in the wedding directory, governed by wedding
+// area permissions AND the contact's owner, partner or appointment relationship.
+function visible(member: WeddingMembership, action: "view" | "edit" = "view") {
+  const owner = eq(contacts.creatorActorId, member.actorId);
+  const appointed = sql`exists(select 1 from ${appointments} join ${weddingMemberships}
+    on ${weddingMemberships.id} = ${appointments.membershipId} and ${weddingMemberships.weddingId} = ${appointments.weddingId}
+    where ${appointments.weddingId} = ${contacts.weddingId} and ${appointments.contactId} = ${contacts.id}
+      and ${weddingMemberships.actorId} = ${member.actorId})`;
   return and(
     eq(contacts.weddingId, member.weddingId),
     eq(contacts.archived, false),
-    eq(contacts.visibility, "shared"),
+    or(
+      permits(member, action, ownerRelationship(member, action))
+        ? owner
+        : undefined,
+      permits(member, action, "workspace")
+        ? member.role === "partner"
+          ? sql`true`
+          : eq(contacts.visibility, "shared")
+        : undefined,
+      permits(member, action, "explicitly_shared")
+        ? and(eq(contacts.visibility, "private"), appointed)
+        : undefined,
+      sql`false`,
+    ),
   );
 }
 
@@ -91,9 +133,11 @@ export class ContactAuthorizationState<
     });
     if (!loaded) return undefined;
     const member = parseWeddingMembership(loaded.membership);
-    if (!permits(member, "view")) return undefined;
     const [row] = await db
-      .select({ id: contacts.id })
+      .select({
+        owner: contacts.creatorActorId,
+        visibility: contacts.visibility,
+      })
       .from(contacts)
       .where(and(visible(member), eq(contacts.id, input.recordId)))
       .limit(1);
@@ -101,7 +145,12 @@ export class ContactAuthorizationState<
       ? {
           weddingId: this.weddingId,
           area: "contacts" as const,
-          relationship: "workspace" as const,
+          relationship:
+            row.owner === input.actorId
+              ? ownerRelationship(member, "edit")
+              : row.visibility === "private" && member.role !== "partner"
+                ? ("explicitly_shared" as const)
+                : ("workspace" as const),
           visibility: "wedding_shared" as const,
         }
       : undefined;
@@ -109,20 +158,25 @@ export class ContactAuthorizationState<
 }
 
 type Row = typeof contacts.$inferSelect;
-function view({
-  id,
-  name,
-  role,
-  company,
-  address,
-  notes,
-  types,
-  methods,
-  visibility,
-  version,
-  archived,
-}: Row) {
+function view(
+  {
+    creatorActorId,
+    id,
+    name,
+    role,
+    company,
+    address,
+    notes,
+    types,
+    methods,
+    visibility,
+    version,
+    archived,
+  }: Row,
+  member: WeddingMembership,
+) {
   return {
+    isOwner: creatorActorId === member.actorId,
     id,
     name,
     role,
@@ -135,6 +189,113 @@ function view({
     version,
     archived,
   };
+}
+
+async function detail<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+  row: Row,
+) {
+  const record = view(row, member);
+  if (!record.isOwner) return record;
+  const appointed = await db
+    .select({ id: appointments.membershipId })
+    .from(appointments)
+    .where(
+      and(
+        eq(appointments.weddingId, member.weddingId),
+        eq(appointments.contactId, row.id),
+      ),
+    )
+    .orderBy(appointments.membershipId);
+  return { ...record, appointedMembershipIds: appointed.map(({ id }) => id) };
+}
+
+async function replaceAppointments<HKT extends PgQueryResultHKT>(
+  call: AuthorizedTenantTransaction<WeddingDatabase<HKT>>,
+  owner: WeddingMembership,
+  contactId: string,
+  ids: string[],
+) {
+  const db = call.session;
+  const scope = and(
+    eq(appointments.weddingId, owner.weddingId),
+    eq(appointments.contactId, contactId),
+  );
+  const previous = await db
+    .select({ id: appointments.membershipId })
+    .from(appointments)
+    .where(scope);
+  const oldIds = new Set(previous.map(({ id }) => id)),
+    newIds = new Set(ids);
+  const added = ids.filter((id) => !oldIds.has(id)),
+    removed = [...oldIds].filter((id) => !newIds.has(id));
+  if (!added.length && !removed.length) return;
+  if (added.length) {
+    const targets = await db
+      .select()
+      .from(weddingMemberships)
+      .where(
+        and(
+          eq(weddingMemberships.weddingId, owner.weddingId),
+          inArray(weddingMemberships.id, added),
+        ),
+      );
+    if (targets.length !== added.length) throw new ContactError("unavailable");
+    const state = new DatabaseWeddingAuthorizationState(db);
+    for (const target of targets) {
+      // Organization planners' effective grants come from their current assignment.
+      const current =
+        target.role === "planner"
+          ? (
+              await state.loadWeddingMembership({
+                actorId: target.actorId,
+                weddingId: owner.weddingId,
+              })
+            )?.membership
+          : {
+              actorId: target.actorId,
+              weddingId: target.weddingId,
+              status: target.status,
+              role: target.role,
+              accessExpiresAt: target.accessExpiresAt?.toISOString() ?? null,
+              permissionOverrides: target.permissionOverrides,
+            };
+      if (
+        !current ||
+        !permits(parseWeddingMembership(current), "view", "explicitly_shared")
+      )
+        throw new ContactError("unavailable");
+    }
+    await db.insert(appointments).values(
+      added.map((membershipId) => ({
+        weddingId: owner.weddingId,
+        contactId,
+        membershipId,
+      })),
+    );
+  }
+  if (removed.length)
+    await db
+      .delete(appointments)
+      .where(and(scope, inArray(appointments.membershipId, removed)));
+  // This is a private delivery handoff, outside workspace activity. Consumers
+  // recheck current audience and preferences before rendering anything (16-b/c).
+  await appendAuthorizedOutboxEvent(
+    call.authorization,
+    db,
+    createOutboxEventEnvelope(call.authorization, {
+      eventId: createUuidV7(),
+      schemaVersion: 1,
+      eventType: "contact.appointments_changed",
+      occurredAt: new Date().toISOString(),
+      payload: {
+        subjectId: contactId,
+        addedMembershipIds: added,
+        removedMembershipIds: removed,
+      },
+    }),
+  );
 }
 
 async function visibleRecord<HKT extends PgQueryResultHKT>(
@@ -160,7 +321,7 @@ export async function readContact<HKT extends PgQueryResultHKT>(
   return db.transaction(
     async (tx) => {
       const { member } = await audience(tx, actorId, weddingId);
-      return view(await visibleRecord(tx, member, id));
+      return detail(tx, member, await visibleRecord(tx, member, id));
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
@@ -230,7 +391,7 @@ export async function listContacts<HKT extends PgQueryResultHKT>(
         )
         .orderBy(contacts.id)
         .limit(limit + 1);
-      const items = rows.slice(0, limit).map(view);
+      const items = rows.slice(0, limit).map((row) => view(row, member));
       return {
         items,
         scope,
@@ -246,8 +407,6 @@ async function validateWrite<HKT extends PgQueryResultHKT>(
   member: WeddingMembership,
   input: ContactFields,
 ) {
-  if (!permits(member, "edit") || input.visibility !== "shared")
-    throw new ContactError("unavailable");
   if (member.role === "partner") return;
   const custom = input.types.filter(
     (type) => !(suggestedContactTypes as readonly string[]).includes(type),
@@ -273,7 +432,11 @@ export async function createContact<HKT extends PgQueryResultHKT>(
   operation: AuthorizedServerOperation,
   raw: CreateContact,
 ) {
-  const { requestId, ...fields } = createContactSchema.parse(raw);
+  const {
+    requestId,
+    appointedMembershipIds = [],
+    ...fields
+  } = createContactSchema.parse(raw);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
     assertAuthorizedRepositoryCall(call, {
       area: "contacts",
@@ -283,9 +446,16 @@ export async function createContact<HKT extends PgQueryResultHKT>(
     });
     const { actorId, activeWeddingId: weddingId } = call.authorization;
     const { member } = await audience(call.session, actorId, weddingId!);
+    if (!permits(member, "edit", ownerRelationship(member, "edit")))
+      throw new ContactError("unavailable");
     await validateWrite(call.session, member, fields);
     const requestFingerprint = createHash("sha256")
-      .update(JSON.stringify(fields))
+      .update(
+        JSON.stringify({
+          ...fields,
+          appointedMembershipIds: [...appointedMembershipIds].sort(),
+        }),
+      )
       .digest("hex");
     const [created] = await call.session
       .insert(contacts)
@@ -305,15 +475,23 @@ export async function createContact<HKT extends PgQueryResultHKT>(
       })
       .returning();
     if (created) {
-      await emitPlanningEvent(
-        call,
-        "contact.created",
-        "contact",
-        created.id,
-        {},
-        new Date(),
-      );
-      return view(created);
+      if (appointedMembershipIds.length)
+        await replaceAppointments(
+          call,
+          member,
+          created.id,
+          appointedMembershipIds,
+        );
+      if (created.visibility === "shared")
+        await emitPlanningEvent(
+          call,
+          "contact.created",
+          "contact",
+          created.id,
+          {},
+          new Date(),
+        );
+      return detail(call.session, member, created);
     }
     const [existing] = await call.session
       .select()
@@ -328,7 +506,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
       .limit(1);
     if (!existing || existing.requestFingerprint !== requestFingerprint)
       throw new ContactError("conflict");
-    return view(existing);
+    return detail(call.session, member, existing);
   });
 }
 
@@ -358,30 +536,46 @@ export async function changeContact<HKT extends PgQueryResultHKT>(
       call.authorization.actorId,
       call.authorization.activeWeddingId!,
     );
-    await visibleRecord(call.session, member, id);
-    if (!permits(member, "edit")) throw new ContactError("unavailable");
-    const patch = fields ? changes : { archived: true };
+    const current = await visibleRecord(call.session, member, id);
+    const { appointedMembershipIds, ...content } =
+      changes as Partial<UpdateContact>;
+    if (
+      fields &&
+      current.creatorActorId !== member.actorId &&
+      (fields.visibility !== current.visibility ||
+        appointedMembershipIds !== undefined)
+    )
+      throw new ContactError("unavailable");
+    const patch = fields ? content : { archived: true };
     if (fields) await validateWrite(call.session, member, fields);
     const [updated] = await call.session
       .update(contacts)
       .set({ ...patch, version: expectedVersion + 1 })
       .where(
         and(
-          visible(member),
+          visible(member, "edit"),
           eq(contacts.id, id),
           eq(contacts.version, expectedVersion),
         ),
       )
       .returning();
     if (!updated) throw new ContactError("conflict");
-    await emitPlanningEvent(
-      call,
-      fields ? "contact.updated" : "contact.archived",
-      "contact",
-      id,
-      {},
-      new Date(),
-    );
-    return view(updated);
+    if (appointedMembershipIds !== undefined)
+      await replaceAppointments(call, member, id, appointedMembershipIds);
+    // Individual share changes do not enter shared workspace activity (DEC-463).
+    if (
+      current.visibility === "shared" &&
+      updated.visibility === "shared" &&
+      appointedMembershipIds === undefined
+    )
+      await emitPlanningEvent(
+        call,
+        fields ? "contact.updated" : "contact.archived",
+        "contact",
+        id,
+        {},
+        new Date(),
+      );
+    return detail(call.session, member, updated);
   });
 }

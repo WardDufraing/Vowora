@@ -1547,3 +1547,29 @@ export const weddingContacts = pgTable(
     ),
   ],
 );
+
+export const contactAppointments = pgTable(
+  "contact_appointments",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    contactId: uuid("contact_id").notNull(),
+    membershipId: uuid("membership_id").notNull(),
+  },
+  (table) => [
+    uniqueIndex("contact_appointments_record_member_idx").on(
+      table.weddingId,
+      table.contactId,
+      table.membershipId,
+    ),
+    foreignKey({
+      name: "contact_appointments_contact_fk",
+      columns: [table.weddingId, table.contactId],
+      foreignColumns: [weddingContacts.weddingId, weddingContacts.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "contact_appointments_member_fk",
+      columns: [table.weddingId, table.membershipId],
+      foreignColumns: [weddingMemberships.weddingId, weddingMemberships.id],
+    }).onDelete("restrict"),
+  ],
+);
