@@ -1827,6 +1827,13 @@ describe("wedding timeline and template boundaries", () => {
             { kind: "apply_starter_plan" },
           ),
         ).toMatchObject({ created: 0 });
+        await db.insert(tables.milestonePhases).values(
+          Array.from({ length: 50 }, (_, index) => ({
+            weddingId: wedding.id,
+            name: "Custom phase " + index,
+            position: 0,
+          })),
+        );
         for (const [locale, title, phase] of [
           ["nl", "Bereid de uitnodigingen voor", "Trouwlocatie"],
           ["fr", "Préparer les invitations", "Lieu de réception"],
@@ -1836,6 +1843,9 @@ describe("wedding timeline and template boundaries", () => {
             ...input,
             locale,
           });
+          expect(localized.phases.map((p) => p.id)).not.toContain(
+            entry.phaseId,
+          );
           expect(localized.items).toHaveLength(6);
           expect(localized.items.some((i) => i.title === title)).toBe(true);
           expect(localized.items.find((i) => i.id === entry.id)).toMatchObject({

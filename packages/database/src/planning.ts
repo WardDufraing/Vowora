@@ -2372,6 +2372,7 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
               status: planningMilestones.status,
               phaseId: planningMilestones.phaseId,
               phase: milestonePhases.name,
+              phaseKind: milestonePhases.kind,
               lifecycle: planningMilestones.lifecycle,
               version: planningMilestones.version,
               createdAt: planningMilestones.createdAt,
@@ -2437,14 +2438,6 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
       );
       const titleFor = (id: string, title: string) =>
         starterLabel(title, entriesById.get(id)?.entryKey, locale);
-      const phaseLabels = new Map(
-        phases.map((phase) => [
-          phase.id,
-          phase.kind === "suggested"
-            ? titleFor(phase.id, phase.name)
-            : phase.name,
-        ]),
-      );
       const suggestion = (id: string) => {
         const entry = entriesById.get(id);
         return entry?.offsetDays != null && wedding.date
@@ -2559,7 +2552,13 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
           date: row.date,
           status: row.status as PlanningTaskStatus,
           phaseId: row.phaseId,
-          phase: (row.phaseId && phaseLabels.get(row.phaseId)) ?? row.phase,
+          phase:
+            row.kind === "milestone" &&
+            row.phaseKind === "suggested" &&
+            row.phaseId &&
+            row.phase
+              ? titleFor(row.phaseId, row.phase)
+              : row.phase,
           owner: row.owner,
           ownerId: row.ownerId,
           suggestion: suggestion(row.id),
@@ -2576,7 +2575,8 @@ export async function readPlanningTimeline<HKT extends PgQueryResultHKT>(
           .filter((row) => row.status !== "trashed" || canEdit)
           .map((row) => ({
             id: row.id,
-            name: phaseLabels.get(row.id) ?? row.name,
+            name:
+              row.kind === "suggested" ? titleFor(row.id, row.name) : row.name,
             kind: row.kind,
             status: row.status,
             position: row.position,
