@@ -66,8 +66,9 @@ export async function contactRequest(
         "Sign in to access contacts.",
       );
     const actorId = session.user.id;
-    const weddingId = z.uuidv7().parse(params.weddingId);
-    const contactId = z.uuidv7().optional().parse(params.contactId);
+    const pathId = z.uuidv7().toLowerCase();
+    const weddingId = pathId.parse(params.weddingId);
+    const contactId = pathId.optional().parse(params.contactId);
     const db = getRuntimeDatabase().database;
     const state = new ContactAuthorizationState(db, weddingId);
     const respond = (data: unknown, status = 200) =>

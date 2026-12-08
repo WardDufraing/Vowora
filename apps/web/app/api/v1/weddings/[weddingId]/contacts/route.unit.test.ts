@@ -3,13 +3,17 @@ import { GET, POST } from "./route";
 import { POST as search } from "./search/route";
 import { DELETE, GET as read, PUT } from "./[contactId]/route";
 import { getAuth } from "../../../../../../lib/auth";
-const { session, list, membership, safe, readOne } = vi.hoisted(() => ({
-  session: vi.fn(),
-  list: vi.fn(),
-  membership: vi.fn(),
-  safe: vi.fn(),
-  readOne: vi.fn(),
-}));
+const { session, list, membership, safe, readOne, change, record } = vi.hoisted(
+  () => ({
+    session: vi.fn(),
+    list: vi.fn(),
+    membership: vi.fn(),
+    safe: vi.fn(),
+    readOne: vi.fn(),
+    change: vi.fn(),
+    record: vi.fn(),
+  }),
+);
 vi.mock("../../../../../../lib/auth", () => ({
   getAuth: () => ({ api: { getSession: session } }),
   isSafeStateChangingRequest: safe,
@@ -27,9 +31,11 @@ vi.mock("@vowora/database", async (load) => ({
   ...(await load<typeof import("@vowora/database")>()),
   ContactAuthorizationState: class {
     loadWeddingMembership = membership;
+    loadWeddingRecord = record;
   },
   listContacts: list,
   readContact: readOne,
+  changeContact: change,
 }));
 const weddingId = "019a1f5e-70a0-7000-8000-000000000002",
   contactId = "019a1f5e-70a0-7000-8000-000000000003";
@@ -64,6 +70,42 @@ describe("contact routes", () => {
     ] as const)
       expect((await route(request(method, {}), context)).status).toBe(403);
     expect(readOne).not.toHaveBeenCalled();
+  });
+  it("authorizes uppercase wedding and contact path UUIDs against canonical stored identifiers", async () => {
+    membership.mockResolvedValue({
+      membership: {
+        actorId: contactId,
+        weddingId,
+        role: "partner",
+        status: "active",
+        accessExpiresAt: null,
+        permissionOverrides: [],
+      },
+      permissionScopeVersion: "1",
+    });
+    record.mockResolvedValue({
+      area: "contacts",
+      relationship: "workspace",
+      visibility: "wedding_shared",
+      weddingId,
+    });
+    change.mockResolvedValue({ id: contactId, archived: true });
+    const response = await DELETE(request("DELETE", { expectedVersion: 1 }), {
+      params: Promise.resolve({
+        weddingId: weddingId.toUpperCase(),
+        contactId: contactId.toUpperCase(),
+      }),
+    });
+    expect(response.status).toBe(200);
+    expect(record).toHaveBeenCalledWith(
+      expect.objectContaining({ recordId: contactId }),
+    );
+    expect(change).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceId: contactId }),
+      contactId,
+      { kind: "archive", input: { expectedVersion: 1 } },
+    );
   });
   it("passes the verified actor and exact wedding to detail and handles search in the POST body", async () => {
     readOne.mockResolvedValue({ id: contactId });
