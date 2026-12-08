@@ -394,6 +394,72 @@ describe("wedding contact records", () => {
       },
     );
   });
+  it("does not notify initial appointees who already see a new contact through their role or workspace grant", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const partnerId = createUuidV7();
+      await db.insert(tables.user).values({
+        id: partnerId,
+        name: "Second partner",
+        email: "second@example.test",
+        emailVerified: true,
+      });
+      const [partner] = await db
+        .insert(tables.weddingMemberships)
+        .values({ weddingId, actorId: partnerId, role: "partner" })
+        .returning();
+      const [viewer] = await db
+        .update(tables.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "contacts",
+              action: "view",
+              scope: "workspace",
+              effect: "allow",
+            },
+          ],
+        })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper))
+        .returning();
+      for (const [member, visibility] of [
+        [partner!, "private"],
+        [viewer!, "shared"],
+      ] as const) {
+        const command = {
+          ...fields,
+          visibility,
+          requestId: randomUUID(),
+          appointedMembershipIds: [member.id.toUpperCase()],
+        };
+        const contact = await createContact(
+          db,
+          await operation(db, actor.partner, weddingId),
+          command,
+        );
+        expect(
+          await createContact(
+            db,
+            await operation(db, actor.partner, weddingId),
+            { ...command, appointedMembershipIds: [member.id] },
+          ),
+        ).toEqual(contact);
+        expect(
+          await readContact(db, member.actorId, weddingId, contact.id),
+        ).toMatchObject({ id: contact.id, visibility });
+        expect(contact).toMatchObject({ appointedMembershipIds: [member.id] });
+      }
+      expect(
+        await db
+          .select()
+          .from(tables.outboxEvents)
+          .where(
+            eq(tables.outboxEvents.eventType, "contact.appointments_changed"),
+          ),
+      ).toEqual([]);
+    });
+  });
   it("emits private delivery facts only when appointments affect access, including preserved rosters across visibility changes", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);

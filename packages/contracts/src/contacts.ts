@@ -48,7 +48,7 @@ export const contactFieldsSchema = z.strictObject({
 });
 
 const appointedMembershipIds = z
-  .array(z.uuidv7())
+  .array(z.uuidv7().toLowerCase())
   .max(100)
   .refine((ids) => new Set(ids).size === ids.length)
   .describe(

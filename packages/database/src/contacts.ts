@@ -309,11 +309,10 @@ async function writer<HKT extends PgQueryResultHKT>(
 
 function appointmentAccess(
   member: WeddingMembership,
-  visibility: Row["visibility"] | undefined,
+  visibility: Row["visibility"],
   appointed: boolean,
   ownerId: string,
 ) {
-  if (!visibility) return false;
   if (member.actorId === ownerId)
     return permits(member, "view", ownerRelationship(member, "view"));
   if (visibility === "shared" || member.role === "partner")
@@ -324,7 +323,7 @@ function appointmentAccess(
 async function updateAppointments<HKT extends PgQueryResultHKT>(
   call: AuthorizedTenantTransaction<WeddingDatabase<HKT>>,
   record: Row,
-  previousVisibility: Row["visibility"] | undefined,
+  previousVisibility: Row["visibility"],
   ids: string[] | undefined,
 ) {
   const db = call.session;
@@ -590,7 +589,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
         await updateAppointments(
           call,
           created,
-          undefined,
+          created.visibility,
           appointedMembershipIds,
         );
       if (created.visibility === "shared")

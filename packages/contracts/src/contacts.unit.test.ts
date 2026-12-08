@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { contactFieldsSchema, contactQuerySchema } from "./contacts.js";
+import {
+  contactFieldsSchema,
+  contactQuerySchema,
+  updateContactSchema,
+} from "./contacts.js";
 
 const fields = {
   name: " Person ",
@@ -45,6 +49,23 @@ describe("manual contact input", () => {
       expect(
         contactFieldsSchema.safeParse({ ...fields, ...patch }).success,
       ).toBe(false);
+  });
+  it("canonicalizes appointment IDs and rejects repeated membership across letter cases", () => {
+    const member = "019a1f5e-70a0-7000-8000-00000000000a";
+    const update = {
+      ...fields,
+      expectedVersion: 1,
+      appointedMembershipIds: [member.toUpperCase()],
+    };
+    expect(updateContactSchema.parse(update).appointedMembershipIds).toEqual([
+      member,
+    ]);
+    expect(
+      updateContactSchema.safeParse({
+        ...update,
+        appointedMembershipIds: [member, member.toUpperCase()],
+      }).success,
+    ).toBe(false);
   });
   it("bounds and allowlists search", () => {
     expect(contactQuerySchema.parse({}).limit).toBe(50);
