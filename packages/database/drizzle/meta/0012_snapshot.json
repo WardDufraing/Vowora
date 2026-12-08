@@ -132,12 +132,8 @@
           "name": "auth_account_user_id_auth_user_id_fk",
           "tableFrom": "auth_account",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -467,12 +463,8 @@
           "name": "milestone_phases_wedding_id_weddings_id_fk",
           "tableFrom": "milestone_phases",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -565,14 +557,8 @@
           "name": "milestone_task_links_milestone_fk",
           "tableFrom": "milestone_task_links",
           "tableTo": "planning_milestones",
-          "columnsFrom": [
-            "wedding_id",
-            "milestone_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "milestone_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -580,14 +566,8 @@
           "name": "milestone_task_links_task_fk",
           "tableFrom": "milestone_task_links",
           "tableTo": "planning_tasks",
-          "columnsFrom": [
-            "wedding_id",
-            "task_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "task_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -821,12 +801,8 @@
           "name": "organization_invitations_organization_id_organizations_id_fk",
           "tableFrom": "organization_invitations",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -834,12 +810,8 @@
           "name": "organization_invitations_issued_by_actor_id_auth_user_id_fk",
           "tableFrom": "organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "issued_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["issued_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -847,12 +819,8 @@
           "name": "organization_invitations_accepted_by_actor_id_auth_user_id_fk",
           "tableFrom": "organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "accepted_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["accepted_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -860,12 +828,8 @@
           "name": "organization_invitations_replaced_by_fk",
           "tableFrom": "organization_invitations",
           "tableTo": "organization_invitations",
-          "columnsFrom": [
-            "replaced_by_invitation_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["replaced_by_invitation_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -1036,12 +1000,8 @@
           "name": "organization_memberships_organization_id_organizations_id_fk",
           "tableFrom": "organization_memberships",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -1049,12 +1009,8 @@
           "name": "organization_memberships_actor_id_auth_user_id_fk",
           "tableFrom": "organization_memberships",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -1203,12 +1159,8 @@
           "name": "organization_private_notes_organization_id_organizations_id_fk",
           "tableFrom": "organization_private_notes",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -1216,12 +1168,8 @@
           "name": "organization_private_notes_wedding_id_weddings_id_fk",
           "tableFrom": "organization_private_notes",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -1229,12 +1177,8 @@
           "name": "organization_private_notes_created_by_membership_id_organization_memberships_id_fk",
           "tableFrom": "organization_private_notes",
           "tableTo": "organization_memberships",
-          "columnsFrom": [
-            "created_by_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["created_by_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -1339,12 +1283,8 @@
           "name": "organizations_creator_actor_id_auth_user_id_fk",
           "tableFrom": "organizations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "creator_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["creator_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -1561,12 +1501,8 @@
           "name": "planning_deletion_requests_wedding_id_weddings_id_fk",
           "tableFrom": "planning_deletion_requests",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -1725,12 +1661,8 @@
           "name": "planning_milestones_wedding_id_weddings_id_fk",
           "tableFrom": "planning_milestones",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -1738,12 +1670,8 @@
           "name": "planning_milestones_phase_id_milestone_phases_id_fk",
           "tableFrom": "planning_milestones",
           "tableTo": "milestone_phases",
-          "columnsFrom": [
-            "phase_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["phase_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -1751,12 +1679,8 @@
           "name": "planning_milestones_restorable_phase_id_milestone_phases_id_fk",
           "tableFrom": "planning_milestones",
           "tableTo": "milestone_phases",
-          "columnsFrom": [
-            "restorable_phase_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["restorable_phase_id"],
+          "columnsTo": ["id"],
           "onDelete": "set null",
           "onUpdate": "no action"
         },
@@ -1764,14 +1688,8 @@
           "name": "planning_milestones_phase_same_wedding_fk",
           "tableFrom": "planning_milestones",
           "tableTo": "milestone_phases",
-          "columnsFrom": [
-            "wedding_id",
-            "phase_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "phase_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -1779,14 +1697,8 @@
           "name": "planning_milestones_restorable_phase_same_wedding_fk",
           "tableFrom": "planning_milestones",
           "tableTo": "milestone_phases",
-          "columnsFrom": [
-            "wedding_id",
-            "restorable_phase_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "restorable_phase_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -1925,12 +1837,8 @@
           "name": "planning_starter_entries_wedding_id_weddings_id_fk",
           "tableFrom": "planning_starter_entries",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -2040,14 +1948,8 @@
           "name": "planning_task_checklist_items_task_same_wedding_fk",
           "tableFrom": "planning_task_checklist_items",
           "tableTo": "planning_tasks",
-          "columnsFrom": [
-            "wedding_id",
-            "task_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "task_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2146,14 +2048,8 @@
           "name": "planning_task_collaborators_task_same_wedding_fk",
           "tableFrom": "planning_task_collaborators",
           "tableTo": "planning_tasks",
-          "columnsFrom": [
-            "wedding_id",
-            "task_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "task_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -2161,14 +2057,8 @@
           "name": "planning_task_collaborators_member_same_wedding_fk",
           "tableFrom": "planning_task_collaborators",
           "tableTo": "wedding_memberships",
-          "columnsFrom": [
-            "wedding_id",
-            "membership_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "membership_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -2258,14 +2148,8 @@
           "name": "planning_task_dependencies_task_same_wedding_fk",
           "tableFrom": "planning_task_dependencies",
           "tableTo": "planning_tasks",
-          "columnsFrom": [
-            "wedding_id",
-            "task_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "task_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -2273,14 +2157,8 @@
           "name": "planning_task_dependencies_prerequisite_same_wedding_fk",
           "tableFrom": "planning_task_dependencies",
           "tableTo": "planning_tasks",
-          "columnsFrom": [
-            "wedding_id",
-            "prerequisite_task_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "prerequisite_task_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -2478,12 +2356,8 @@
           "name": "planning_tasks_wedding_id_weddings_id_fk",
           "tableFrom": "planning_tasks",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -2491,12 +2365,8 @@
           "name": "planning_tasks_phase_id_task_phases_id_fk",
           "tableFrom": "planning_tasks",
           "tableTo": "task_phases",
-          "columnsFrom": [
-            "phase_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["phase_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -2504,12 +2374,8 @@
           "name": "planning_tasks_owner_membership_id_wedding_memberships_id_fk",
           "tableFrom": "planning_tasks",
           "tableTo": "wedding_memberships",
-          "columnsFrom": [
-            "owner_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["owner_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -2517,14 +2383,8 @@
           "name": "planning_tasks_phase_same_wedding_fk",
           "tableFrom": "planning_tasks",
           "tableTo": "task_phases",
-          "columnsFrom": [
-            "wedding_id",
-            "phase_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "phase_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         },
@@ -2532,14 +2392,8 @@
           "name": "planning_tasks_owner_same_wedding_fk",
           "tableFrom": "planning_tasks",
           "tableTo": "wedding_memberships",
-          "columnsFrom": [
-            "wedding_id",
-            "owner_membership_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "id"
-          ],
+          "columnsFrom": ["wedding_id", "owner_membership_id"],
+          "columnsTo": ["wedding_id", "id"],
           "onDelete": "no action",
           "onUpdate": "no action"
         }
@@ -2614,9 +2468,7 @@
         "schema_metadata_key_unique": {
           "name": "schema_metadata_key_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "key"
-          ]
+          "columns": ["key"]
         }
       },
       "policies": {},
@@ -2715,12 +2567,8 @@
           "name": "auth_session_user_id_auth_user_id_fk",
           "tableFrom": "auth_session",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "user_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["user_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         }
@@ -2730,9 +2578,7 @@
         "auth_session_token_unique": {
           "name": "auth_session_token_unique",
           "nullsNotDistinct": false,
-          "columns": [
-            "token"
-          ]
+          "columns": ["token"]
         }
       },
       "policies": {},
@@ -2860,12 +2706,8 @@
           "name": "task_phases_wedding_id_weddings_id_fk",
           "tableFrom": "task_phases",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -2953,12 +2795,8 @@
           "name": "timeline_day_orders_wedding_id_weddings_id_fk",
           "tableFrom": "timeline_day_orders",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -3287,12 +3125,8 @@
           "name": "wedding_contacts_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_contacts",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3300,14 +3134,8 @@
           "name": "wedding_contacts_wedding_id_creator_actor_id_wedding_memberships_wedding_id_actor_id_fk",
           "tableFrom": "wedding_contacts",
           "tableTo": "wedding_memberships",
-          "columnsFrom": [
-            "wedding_id",
-            "creator_actor_id"
-          ],
-          "columnsTo": [
-            "wedding_id",
-            "actor_id"
-          ],
+          "columnsFrom": ["wedding_id", "creator_actor_id"],
+          "columnsTo": ["wedding_id", "actor_id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -3501,12 +3329,8 @@
           "name": "wedding_invitations_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_invitations",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -3514,12 +3338,8 @@
           "name": "wedding_invitations_issued_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "issued_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["issued_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3527,12 +3347,8 @@
           "name": "wedding_invitations_accepted_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "accepted_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["accepted_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -3724,12 +3540,8 @@
           "name": "wedding_memberships_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_memberships",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "cascade",
           "onUpdate": "no action"
         },
@@ -3737,12 +3549,8 @@
           "name": "wedding_memberships_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_memberships",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -3939,12 +3747,8 @@
           "name": "wedding_organization_accesses_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_organization_accesses",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3952,12 +3756,8 @@
           "name": "wedding_organization_accesses_organization_id_organizations_id_fk",
           "tableFrom": "wedding_organization_accesses",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3965,12 +3765,8 @@
           "name": "wedding_organization_accesses_invitation_id_wedding_organization_invitations_id_fk",
           "tableFrom": "wedding_organization_accesses",
           "tableTo": "wedding_organization_invitations",
-          "columnsFrom": [
-            "invitation_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["invitation_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3978,12 +3774,8 @@
           "name": "wedding_organization_accesses_granted_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_accesses",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "granted_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["granted_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -3991,12 +3783,8 @@
           "name": "wedding_organization_accesses_revoked_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_accesses",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "revoked_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["revoked_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -4157,12 +3945,8 @@
           "name": "wedding_organization_handovers_access_id_wedding_organization_accesses_id_fk",
           "tableFrom": "wedding_organization_handovers",
           "tableTo": "wedding_organization_accesses",
-          "columnsFrom": [
-            "access_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["access_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4170,12 +3954,8 @@
           "name": "wedding_organization_handovers_organization_id_organizations_id_fk",
           "tableFrom": "wedding_organization_handovers",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4183,12 +3963,8 @@
           "name": "wedding_organization_handovers_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_organization_handovers",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4196,12 +3972,8 @@
           "name": "wedding_organization_handovers_initiated_by_membership_id_organization_memberships_id_fk",
           "tableFrom": "wedding_organization_handovers",
           "tableTo": "organization_memberships",
-          "columnsFrom": [
-            "initiated_by_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["initiated_by_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -4430,12 +4202,8 @@
           "name": "wedding_organization_invitations_wedding_id_weddings_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "weddings",
-          "columnsFrom": [
-            "wedding_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4443,12 +4211,8 @@
           "name": "wedding_organization_invitations_organization_id_organizations_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "organizations",
-          "columnsFrom": [
-            "organization_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4456,12 +4220,8 @@
           "name": "wedding_organization_invitations_issued_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "issued_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["issued_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4469,12 +4229,8 @@
           "name": "wedding_organization_invitations_accepted_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "accepted_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["accepted_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4482,12 +4238,8 @@
           "name": "wedding_organization_invitations_rejected_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "rejected_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["rejected_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4495,12 +4247,8 @@
           "name": "wedding_organization_invitations_revoked_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "revoked_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["revoked_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4508,12 +4256,8 @@
           "name": "wedding_organization_invitations_replaced_by_fk",
           "tableFrom": "wedding_organization_invitations",
           "tableTo": "wedding_organization_invitations",
-          "columnsFrom": [
-            "replaced_by_invitation_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["replaced_by_invitation_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -4719,12 +4463,8 @@
           "name": "wedding_organization_staff_assignments_access_id_wedding_organization_accesses_id_fk",
           "tableFrom": "wedding_organization_staff_assignments",
           "tableTo": "wedding_organization_accesses",
-          "columnsFrom": [
-            "access_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["access_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4732,12 +4472,8 @@
           "name": "wedding_organization_staff_assignments_organization_membership_id_organization_memberships_id_fk",
           "tableFrom": "wedding_organization_staff_assignments",
           "tableTo": "organization_memberships",
-          "columnsFrom": [
-            "organization_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4745,12 +4481,8 @@
           "name": "wedding_organization_staff_assignments_wedding_membership_id_wedding_memberships_id_fk",
           "tableFrom": "wedding_organization_staff_assignments",
           "tableTo": "wedding_memberships",
-          "columnsFrom": [
-            "wedding_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["wedding_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4758,12 +4490,8 @@
           "name": "wedding_organization_staff_assignments_assigned_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_staff_assignments",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "assigned_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["assigned_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -4882,12 +4610,8 @@
           "name": "wedding_organization_staff_restrictions_access_id_wedding_organization_accesses_id_fk",
           "tableFrom": "wedding_organization_staff_restrictions",
           "tableTo": "wedding_organization_accesses",
-          "columnsFrom": [
-            "access_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["access_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4895,12 +4619,8 @@
           "name": "wedding_organization_staff_restrictions_organization_membership_id_organization_memberships_id_fk",
           "tableFrom": "wedding_organization_staff_restrictions",
           "tableTo": "organization_memberships",
-          "columnsFrom": [
-            "organization_membership_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["organization_membership_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         },
@@ -4908,12 +4628,8 @@
           "name": "wedding_organization_staff_restrictions_changed_by_actor_id_auth_user_id_fk",
           "tableFrom": "wedding_organization_staff_restrictions",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "changed_by_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["changed_by_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }
@@ -5050,12 +4766,8 @@
           "name": "weddings_creator_actor_id_auth_user_id_fk",
           "tableFrom": "weddings",
           "tableTo": "auth_user",
-          "columnsFrom": [
-            "creator_actor_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
+          "columnsFrom": ["creator_actor_id"],
+          "columnsTo": ["id"],
           "onDelete": "restrict",
           "onUpdate": "no action"
         }

@@ -27,7 +27,7 @@ async function seed(database: TestDatabase) {
     Object.entries(actor).map(([name, id]) => ({
       id,
       name,
-      email: `${name}@planning.example.test`,
+      email: `${name}@contacts.example.test`,
       emailVerified: true,
     })),
   );
@@ -36,7 +36,7 @@ async function seed(database: TestDatabase) {
   await database.insert(tables.weddings).values([
     {
       id: weddingId,
-      name: "Planning wedding",
+      name: "Contact wedding",
       timeZone: "Europe/Brussels",
       creationMode: "couple",
       creatorActorId: actor.partner,
@@ -53,7 +53,7 @@ async function seed(database: TestDatabase) {
       creationRequestFingerprint: "b".repeat(64),
     },
   ]);
-  const memberships = await database
+  await database
     .insert(tables.weddingMemberships)
     .values([
       { weddingId, actorId: actor.partner, role: "partner" },
@@ -64,8 +64,6 @@ async function seed(database: TestDatabase) {
   return {
     actor,
     foreignWeddingId,
-    helperMembershipId: memberships.find((row) => row.actorId === actor.helper)!
-      .id,
     weddingId,
   };
 }
@@ -239,6 +237,171 @@ describe("wedding contact records", () => {
         reason: "unavailable",
       });
       await expect(operation(db, actor.helper, weddingId)).rejects.toThrow();
+    });
+  });
+  it("requires the current wedding assignment of an organization member, including when a previously issued capability is used", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      async function assign(owner: string, targetWedding: string) {
+        const planner = createUuidV7();
+        await db.insert(tables.user).values({
+          id: planner,
+          name: "Planner",
+          email: planner + "@example.test",
+          emailVerified: true,
+        });
+        const [org] = await db
+          .insert(tables.organizations)
+          .values({
+            name: "Planning team",
+            creatorActorId: planner,
+            creationRequestId: randomUUID(),
+            creationRequestFingerprint: "a".repeat(64),
+          })
+          .returning();
+        const [staff] = await db
+          .insert(tables.organizationMemberships)
+          .values({ organizationId: org!.id, actorId: planner, role: "owner" })
+          .returning();
+        const [inv] = await db
+          .insert(tables.weddingOrganizationInvitations)
+          .values({
+            weddingId: targetWedding,
+            organizationId: org!.id,
+            status: "accepted",
+            issuedByActorId: owner,
+            issuanceRequestId: randomUUID(),
+            issuanceRequestFingerprint: "a".repeat(64),
+            acceptedByActorId: planner,
+            acceptedAt: new Date(),
+            expiresAt: new Date(Date.now() + 86400000),
+            permissionCeiling: [
+              { area: "contacts", actions: ["view", "edit"] },
+            ],
+          })
+          .returning();
+        const [access] = await db
+          .insert(tables.weddingOrganizationAccesses)
+          .values({
+            weddingId: targetWedding,
+            organizationId: org!.id,
+            invitationId: inv!.id,
+            grantedByActorId: owner,
+            permissionCeiling: [
+              { area: "contacts", actions: ["view", "edit"] },
+            ],
+          })
+          .returning();
+        const [member] = await db
+          .insert(tables.weddingMemberships)
+          .values({
+            weddingId: targetWedding,
+            actorId: planner,
+            role: "planner",
+          })
+          .returning();
+        await db.insert(tables.weddingOrganizationStaffAssignments).values({
+          weddingMembershipId: member!.id,
+          organizationMembershipId: staff!.id,
+          accessId: access!.id,
+          assignedByActorId: planner,
+          permissionOverrides: ["view", "edit"].map((action) => ({
+            area: "contacts",
+            action,
+            scope: "workspace",
+            effect: "allow",
+          })),
+        });
+        return { planner, accessId: access!.id };
+      }
+      const a = await assign(actor.partner, weddingId),
+        b = await assign(actor.outsider, foreignWeddingId);
+      const source = await createContact(
+        db,
+        await operation(db, a.planner, weddingId),
+        { ...fields, types: ["vendor"], requestId: randomUUID() },
+      );
+      const collection = (actorId: string, duplicateOf?: string) =>
+        listContacts(db, {
+          actorId,
+          weddingId,
+          query: { search: "Synthetic", limit: 10, duplicateOf },
+        });
+      expect((await collection(a.planner)).items).toHaveLength(1);
+      await expect(
+        readContact(db, b.planner, weddingId, source.id),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      await expect(collection(b.planner)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await expect(collection(b.planner, source.id)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await expect(
+        operation(db, b.planner, weddingId, source.id),
+      ).rejects.toThrow();
+      await expect(
+        createContact(db, await operation(db, a.planner, weddingId), {
+          ...fields,
+          requestId: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ reason: "unavailable" });
+      await createContact(db, await operation(db, actor.partner, weddingId), {
+        ...fields,
+        requestId: randomUUID(),
+      });
+      await expect(
+        createContact(db, await operation(db, a.planner, weddingId), {
+          ...fields,
+          requestId: randomUUID(),
+        }),
+      ).resolves.toMatchObject({ types: ["vendor", "Quartet"] });
+      // A stale staff assignment pointing at a different organization's access must fail closed.
+      const [foreignAssignment] = await db
+        .select()
+        .from(tables.weddingOrganizationStaffAssignments)
+        .where(
+          eq(tables.weddingOrganizationStaffAssignments.accessId, b.accessId),
+        );
+      const [incorrectMember] = await db
+        .insert(tables.weddingMemberships)
+        .values({ weddingId, actorId: b.planner, role: "planner" })
+        .returning();
+      await db.insert(tables.weddingOrganizationStaffAssignments).values({
+        accessId: a.accessId,
+        organizationMembershipId: foreignAssignment!.organizationMembershipId,
+        weddingMembershipId: incorrectMember!.id,
+        assignedByActorId: a.planner,
+        permissionOverrides: foreignAssignment!.permissionOverrides,
+      });
+      await expect(collection(b.planner)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await expect(
+        operation(db, b.planner, weddingId, source.id),
+      ).rejects.toThrow();
+      const stale = await operation(db, a.planner, weddingId, source.id);
+      await db
+        .update(tables.weddingOrganizationAccesses)
+        .set({
+          status: "revoked",
+          revokedAt: new Date(),
+          revokedByActorId: actor.partner,
+        })
+        .where(eq(tables.weddingOrganizationAccesses.id, a.accessId));
+      await expect(
+        changeContact(db, stale, source.id, {
+          kind: "archive",
+          input: { expectedVersion: 1 },
+        }),
+      ).rejects.toThrow();
+      await expect(collection(a.planner)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      expect(
+        await readContact(db, actor.partner, weddingId, source.id),
+      ).toMatchObject({ version: 1, archived: false });
     });
   });
 });

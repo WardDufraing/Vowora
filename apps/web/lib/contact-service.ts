@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { createHmac } from "node:crypto";
 import { z } from "zod";
 import {
   createContactSchema,
@@ -86,17 +86,18 @@ export async function contactRequest(
       const loaded = await state.loadWeddingMembership({ actorId, weddingId });
       if (!loaded) throw new ContactError("unavailable");
       const scope = loaded.permissionScopeVersion;
+      const secret = readAuthEnvironment().AUTH_SECRET;
       const binding = {
         kind: "contact" as const,
         actorId,
         weddingId,
         permissionScopeVersion: scope,
         limit: filters.limit,
-        queryHash: createHash("sha256")
+        queryHash: createHmac("sha256", secret)
+          .update("vowora:contact-filters:v1\0")
           .update(JSON.stringify(filters))
           .digest("hex"),
       };
-      const secret = readAuthEnvironment().AUTH_SECRET;
       const result = await listContacts(db, {
         actorId,
         weddingId,

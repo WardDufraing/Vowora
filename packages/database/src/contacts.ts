@@ -85,7 +85,13 @@ export class ContactAuthorizationState<
   }) {
     const db = (input.authorizationSession ??
       this.contactDatabase) as WeddingDatabase<HKT>;
-    const { member } = await audience(db, input.actorId, this.weddingId);
+    const loaded = await this.loadWeddingMembership({
+      ...input,
+      weddingId: this.weddingId,
+    });
+    if (!loaded) return undefined;
+    const member = parseWeddingMembership(loaded.membership);
+    if (!permits(member, "view")) return undefined;
     const [row] = await db
       .select({ id: contacts.id })
       .from(contacts)
@@ -235,22 +241,31 @@ export async function listContacts<HKT extends PgQueryResultHKT>(
   );
 }
 
-function validateWrite(
+async function validateWrite<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
   member: WeddingMembership,
   input: ContactFields,
-  previousTypes: readonly string[] = [],
 ) {
   if (!permits(member, "edit") || input.visibility !== "shared")
     throw new ContactError("unavailable");
-  if (
-    member.role !== "partner" &&
-    input.types.some(
-      (type) =>
-        !(suggestedContactTypes as readonly string[]).includes(type) &&
-        !previousTypes.includes(type),
-    )
-  )
-    throw new ContactError("unavailable");
+  if (member.role === "partner") return;
+  const custom = input.types.filter(
+    (type) => !(suggestedContactTypes as readonly string[]).includes(type),
+  );
+  if (!custom.length) return;
+  // Collaborators can reuse couple-defined labels already visible to them.
+  // A label on a hidden contact cannot be discovered by trying its spelling.
+  const allowed = await db
+    .selectDistinct({ label: sql<string>`label` })
+    .from(contacts)
+    .crossJoin(sql`lateral unnest(${contacts.types}) label`)
+    .where(
+      and(
+        visible(member),
+        sql`label in (select jsonb_array_elements_text(${JSON.stringify(custom)}::jsonb))`,
+      ),
+    );
+  if (allowed.length !== custom.length) throw new ContactError("unavailable");
 }
 
 export async function createContact<HKT extends PgQueryResultHKT>(
@@ -268,7 +283,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
     });
     const { actorId, activeWeddingId: weddingId } = call.authorization;
     const { member } = await audience(call.session, actorId, weddingId!);
-    validateWrite(member, fields);
+    await validateWrite(call.session, member, fields);
     const requestFingerprint = createHash("sha256")
       .update(JSON.stringify(fields))
       .digest("hex");
@@ -329,7 +344,7 @@ export async function changeContact<HKT extends PgQueryResultHKT>(
     change.kind === "update"
       ? updateContactSchema.parse(change.input)
       : undefined;
-  const { expectedVersion } =
+  const { expectedVersion, ...changes } =
     fields ?? archiveContactSchema.parse(change.input);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
     assertAuthorizedRepositoryCall(call, {
@@ -343,10 +358,10 @@ export async function changeContact<HKT extends PgQueryResultHKT>(
       call.authorization.actorId,
       call.authorization.activeWeddingId!,
     );
-    const current = await visibleRecord(call.session, member, id);
+    await visibleRecord(call.session, member, id);
     if (!permits(member, "edit")) throw new ContactError("unavailable");
-    const patch = fields ? contactChanges(fields) : { archived: true };
-    if (fields) validateWrite(member, fields, current.types);
+    const patch = fields ? changes : { archived: true };
+    if (fields) await validateWrite(call.session, member, fields);
     const [updated] = await call.session
       .update(contacts)
       .set({ ...patch, version: expectedVersion + 1 })
@@ -369,11 +384,4 @@ export async function changeContact<HKT extends PgQueryResultHKT>(
     );
     return view(updated);
   });
-}
-function contactChanges({
-  expectedVersion: _expectedVersion,
-  ...fields
-}: UpdateContact) {
-  void _expectedVersion;
-  return fields;
 }

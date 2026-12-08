@@ -1,0 +1,115 @@
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GET, POST } from "./route";
+import { POST as search } from "./search/route";
+import { DELETE, GET as read, PUT } from "./[contactId]/route";
+import { getAuth } from "../../../../../../lib/auth";
+const { session, list, membership, safe, readOne } = vi.hoisted(() => ({
+  session: vi.fn(),
+  list: vi.fn(),
+  membership: vi.fn(),
+  safe: vi.fn(),
+  readOne: vi.fn(),
+}));
+vi.mock("../../../../../../lib/auth", () => ({
+  getAuth: () => ({ api: { getSession: session } }),
+  isSafeStateChangingRequest: safe,
+}));
+vi.mock("../../../../../../lib/env", () => ({
+  readAuthEnvironment: () => ({
+    NEXT_PUBLIC_APP_URL: "https://app.example.test",
+    AUTH_SECRET: "synthetic-contact-test",
+  }),
+}));
+vi.mock("../../../../../../lib/database", () => ({
+  getRuntimeDatabase: () => ({ database: {} }),
+}));
+vi.mock("@vowora/database", async (load) => ({
+  ...(await load<typeof import("@vowora/database")>()),
+  ContactAuthorizationState: class {
+    loadWeddingMembership = membership;
+  },
+  listContacts: list,
+  readContact: readOne,
+}));
+const weddingId = "019a1f5e-70a0-7000-8000-000000000002",
+  contactId = "019a1f5e-70a0-7000-8000-000000000003";
+const context = { params: Promise.resolve({ weddingId, contactId }) };
+function request(method: string, body?: unknown) {
+  return new Request(
+    "https://app.example.test/api/v1/weddings/" + weddingId + "/contacts",
+    { method, body: body === undefined ? undefined : JSON.stringify(body) },
+  );
+}
+beforeEach(() => {
+  vi.clearAllMocks();
+  safe.mockReturnValue(true);
+  session.mockResolvedValue({ user: { id: contactId } });
+  membership.mockResolvedValue({ permissionScopeVersion: "1" });
+  list.mockResolvedValue({ items: [], next: null, scope: "1" });
+});
+describe("contact routes", () => {
+  it("requires a fresh session and origin for writes", async () => {
+    session.mockResolvedValue(null);
+    expect((await GET(request("GET"), context)).status).toBe(401);
+    expect(getAuth().api.getSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: { disableCookieCache: true, disableRefresh: true },
+      }),
+    );
+    safe.mockReturnValue(false);
+    for (const [method, route] of [
+      ["POST", POST],
+      ["PUT", PUT],
+      ["DELETE", DELETE],
+    ] as const)
+      expect((await route(request(method, {}), context)).status).toBe(403);
+    expect(readOne).not.toHaveBeenCalled();
+  });
+  it("passes the verified actor and exact wedding to detail and handles search in the POST body", async () => {
+    readOne.mockResolvedValue({ id: contactId });
+    expect(
+      (await read(request("GET"), context)).headers.get("cache-control"),
+    ).toBe("no-store");
+    expect(readOne).toHaveBeenCalledWith({}, contactId, weddingId, contactId);
+    const term = "synthetic@example.test";
+    list.mockResolvedValue({ items: [], next: contactId, scope: "1" });
+    const response = await search(
+      request("POST", { search: term, limit: 10 }),
+      context,
+    );
+    const { data } = await response.json();
+    expect(list).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({
+        actorId: contactId,
+        weddingId,
+        query: { search: term, limit: 10 },
+      }),
+    );
+    expect(
+      Buffer.from(data.nextCursor.split(".")[0], "base64url").toString(),
+    ).not.toContain(term);
+    expect(
+      (
+        await search(
+          request("POST", { search: term, cursor: data.nextCursor, limit: 10 }),
+          context,
+        )
+      ).status,
+    ).toBe(200);
+    for (const patch of [{ search: "other" }, { limit: 11 }])
+      expect(
+        (
+          await search(
+            request("POST", {
+              search: term,
+              cursor: data.nextCursor,
+              limit: 10,
+              ...patch,
+            }),
+            context,
+          )
+        ).status,
+      ).toBe(400);
+  });
+});
