@@ -79,3 +79,53 @@ export function decodePlanningCursor(
     throw new PlanningCursorError();
   return value.afterId;
 }
+
+const timelinePosition = z.strictObject({
+  id: z.uuidv7(),
+  bucket: z.number().int().min(0).max(3),
+  rank: z.number().int().nonnegative(),
+  day: z.union([z.iso.date(), z.literal("")]),
+  stamp: z.string().regex(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{6}$/),
+});
+const timelinePayload = z.strictObject({
+  version: z.literal(1),
+  query: z.string(),
+  scope: z.string(),
+  today: z.iso.date(),
+  position: timelinePosition,
+});
+
+export function encodeTimelineCursor(
+  secret: string,
+  query: string,
+  scope: string,
+  today: string,
+  position: z.infer<typeof timelinePosition>,
+) {
+  const payload = Buffer.from(
+    JSON.stringify({ version: 1, query, scope, today, position }),
+  ).toString("base64url");
+  return (
+    payload +
+    "." +
+    signature(secret, "timeline:" + payload).toString("base64url")
+  );
+}
+export function decodeTimelineCursor(
+  secret: string,
+  query: string,
+  token: string,
+) {
+  if (token.length > 2048) throw new PlanningCursorError();
+  const [payload, mac, ...rest] = token.split(".");
+  if (!payload || !mac || rest.length) throw new PlanningCursorError();
+  const actual = Buffer.from(mac, "base64url"),
+    expected = signature(secret, "timeline:" + payload);
+  if (actual.length !== expected.length || !timingSafeEqual(actual, expected))
+    throw new PlanningCursorError();
+  const value = timelinePayload.parse(
+    JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
+  );
+  if (value.query !== query) throw new PlanningCursorError();
+  return value;
+}

@@ -22,6 +22,7 @@ import {
   organizationMemberships,
   outboxEvents,
   milestonePhases,
+  planningStarterEntries,
   planningMilestones,
   planningTasks,
   taskPhases,
@@ -35,6 +36,7 @@ import {
   assertAuthorizedRepositoryCall,
   withAuthorizedTenantTransaction,
 } from "./tenant.js";
+import { materializeStarterPlan } from "./planning-templates.js";
 import { createUuidV7 } from "./uuid.js";
 
 type WeddingSchema = {
@@ -162,6 +164,10 @@ export async function createCoupleWedding<HKT extends PgQueryResultHKT>(
       updatedAt: now,
     });
 
+    const starterRecords = await materializeStarterPlan(
+      { session: transaction, authorization: consumed.authorization },
+      now,
+    );
     const occurredAt = now.toISOString();
     await appendAuthorizedAuditEvent(
       consumed.authorization,
@@ -173,7 +179,11 @@ export async function createCoupleWedding<HKT extends PgQueryResultHKT>(
         occurredAt,
         subjectType: "wedding",
         subjectId: weddingId,
-        metadata: { creationMode: "couple", settingsVersion: 1 },
+        metadata: {
+          creationMode: "couple",
+          settingsVersion: 1,
+          starterRecords,
+        },
       }),
     );
     await appendAuthorizedOutboxEvent(
@@ -184,7 +194,7 @@ export async function createCoupleWedding<HKT extends PgQueryResultHKT>(
         eventType: "wedding.workspace_created",
         schemaVersion: 1,
         occurredAt,
-        payload: { weddingId, settingsVersion: 1 },
+        payload: { weddingId, settingsVersion: 1, starterRecords },
       }),
     );
     return Object.freeze({ wedding: view(inserted[0]!), replayed: false });
@@ -592,6 +602,18 @@ export async function updateWeddingSettings<HKT extends PgQueryResultHKT>(
       )
       .returning();
     if (!updated) throw new WeddingSettingsConflictError();
+    // Existing workspaces can explicitly apply the plan. A settings-only edit
+    // must not initialize their tasks as a side effect.
+    const [initialized] = updated.weddingDate
+      ? await call.session
+          .select({ id: planningStarterEntries.id })
+          .from(planningStarterEntries)
+          .where(eq(planningStarterEntries.weddingId, weddingId))
+          .limit(1)
+      : [];
+    const starterRecords = initialized
+      ? await materializeStarterPlan(call, now)
+      : [];
 
     const occurredAt = now.toISOString();
     await appendAuthorizedAuditEvent(
@@ -605,6 +627,7 @@ export async function updateWeddingSettings<HKT extends PgQueryResultHKT>(
         subjectType: "wedding",
         subjectId: weddingId,
         metadata: {
+          starterRecords,
           previousVersion: patch.expectedVersion,
           settingsVersion: updated.settingsVersion,
         },
@@ -618,7 +641,11 @@ export async function updateWeddingSettings<HKT extends PgQueryResultHKT>(
         eventType: "wedding.settings_updated",
         schemaVersion: 1,
         occurredAt,
-        payload: { weddingId, settingsVersion: updated.settingsVersion },
+        payload: {
+          weddingId,
+          settingsVersion: updated.settingsVersion,
+          starterRecords,
+        },
       }),
     );
     return view(updated);

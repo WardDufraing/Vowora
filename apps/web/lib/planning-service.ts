@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { timelineFiltersSchema, type TimelineQuery } from "./timeline-query";
+import type { AppLocale } from "../i18n/messages";
 import type {
   CreatePlanningRecordRequest,
   UpdatePlanningRecordRequest,
@@ -6,13 +9,19 @@ import {
   createPlanningRecord,
   DatabaseWeddingAuthorizationState,
   listPlanningWorkspace,
+  readPlanningTimeline,
   PlanningUnavailableError,
   updatePlanningRecord,
 } from "@vowora/database";
 
 import { getRuntimeDatabase } from "./database";
 import { readAuthEnvironment } from "./env";
-import { decodePlanningCursor, encodePlanningCursor } from "./planning-cursor";
+import {
+  decodePlanningCursor,
+  encodePlanningCursor,
+  encodeTimelineCursor,
+  decodeTimelineCursor,
+} from "./planning-cursor";
 import {
   authorizeApiOperation,
   type ApiAuthorizationResult,
@@ -156,4 +165,40 @@ export function changePlanningRecord(
 
 export function planningFailure(error: unknown) {
   return error instanceof PlanningUnavailableError ? error.reason : undefined;
+}
+
+export async function loadPlanningTimeline(input: {
+  locale?: AppLocale;
+  actorId: string;
+  weddingId: string;
+  filters?: TimelineQuery;
+  cursor?: string;
+}) {
+  const { actorId, weddingId, locale = "en" } = input;
+  const filters = timelineFiltersSchema.parse(input.filters ?? {});
+  const binding = createHash("sha256")
+    .update(JSON.stringify([actorId, weddingId, locale, filters]))
+    .digest("hex");
+  const secret = readAuthEnvironment().AUTH_SECRET;
+  const cursor = input.cursor
+    ? decodeTimelineCursor(secret, binding, input.cursor)
+    : undefined;
+  const { next, scope, ...data } = await readPlanningTimeline(
+    getRuntimeDatabase().database,
+    {
+      actorId,
+      weddingId,
+      locale,
+      filters,
+      after: cursor?.position,
+      expectedScope: cursor?.scope,
+      expectedToday: cursor?.today,
+    },
+  );
+  return {
+    ...data,
+    nextCursor: next
+      ? encodeTimelineCursor(secret, binding, scope, data.today, next)
+      : null,
+  };
 }

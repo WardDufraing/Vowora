@@ -4,23 +4,36 @@ import { eq } from "drizzle-orm";
 import pg from "pg";
 import { describe, expect, it } from "vitest";
 
-import { authorizeWeddingServerOperation } from "@vowora/domain";
+import {
+  authorizeCoupleWeddingCreation,
+  authorizeWeddingServerOperation,
+} from "@vowora/domain";
 
 import { parseTestMigrationConfig } from "./config.js";
 import { createTestDatabase, withIsolatedTestSchema } from "./migrations.js";
 import {
   createPlanningRecord,
   listPlanningWorkspace,
+  readPlanningTimeline,
   updatePlanningRecord,
 } from "./planning.js";
+import {
+  materializeStarterPlan,
+  type StarterEntry,
+} from "./planning-templates.js";
 import * as tables from "./schema.js";
+import { withAuthorizedTenantTransaction } from "./tenant.js";
 import { createUuidV7 } from "./uuid.js";
-import { DatabaseWeddingAuthorizationState } from "./weddings.js";
+import {
+  createCoupleWedding,
+  updateWeddingSettings,
+  DatabaseWeddingAuthorizationState,
+} from "./weddings.js";
 
 const config = parseTestMigrationConfig(process.env);
 const { Client } = pg;
 
-type TestDatabase = ReturnType<typeof createTestDatabase>;
+type TestDatabase = Omit<ReturnType<typeof createTestDatabase>, "$client">;
 
 async function seed(database: TestDatabase) {
   const actor = {
@@ -723,6 +736,7 @@ describe("task and milestone domain", () => {
             name: "Venue planning",
             position: 2,
             hidden: false,
+            confirmedAssignmentCount: 1,
             lifecycle: "trashed",
           },
         );
@@ -852,6 +866,7 @@ describe("task and milestone domain", () => {
             name: "Venue",
             position: 1,
             hidden: false,
+            confirmedAssignmentCount: 2,
             lifecycle: "trashed",
           },
         );
@@ -1700,6 +1715,994 @@ describe("task and milestone domain", () => {
         expect(
           await database.select().from(tables.planningTaskDependencies),
         ).toHaveLength(1);
+      },
+    );
+  });
+});
+
+describe("wedding timeline and template boundaries", () => {
+  it("installs all six approved entries at bootstrap with their exact wedding-local dates and topics", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-catalog-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor } = await seed(db);
+        const key = randomUUID();
+        const create = () =>
+          createCoupleWedding(
+            db,
+            authorizeCoupleWeddingCreation({
+              actorId: actor.partner,
+              correlationId: randomUUID(),
+              creationRequestId: key,
+              name: "Catalog",
+              timeZone: "Pacific/Auckland",
+              weddingDate: "2028-03-01",
+            }),
+          );
+        const { wedding } = await create();
+        expect((await create()).replayed).toBe(true);
+        const input = { actorId: actor.partner, weddingId: wedding.id };
+        const timeline = await readPlanningTimeline(db, input);
+        expect(
+          timeline.items.map(
+            ({ kind, title, date, phase, owner, linkedTasks }) => [
+              kind,
+              title,
+              date,
+              phase,
+              owner,
+              linkedTasks,
+            ],
+          ),
+        ).toEqual([
+          ["task", "Shortlist venues", "2027-03-02", null, null, []],
+          ["milestone", "Venue confirmed", "2027-06-05", "Venue", null, []],
+          ["task", "Draft the guest list", "2027-09-03", null, null, []],
+          [
+            "milestone",
+            "Guest list confirmed",
+            "2027-11-02",
+            "Guest List",
+            null,
+            [],
+          ],
+          ["task", "Prepare invitations", "2027-12-02", null, null, []],
+          [
+            "milestone",
+            "Final arrangements reviewed",
+            "2028-02-16",
+            "Final Preparations",
+            null,
+            [],
+          ],
+        ]);
+        const activity = await db
+          .select()
+          .from(tables.auditEvents)
+          .where(eq(tables.auditEvents.weddingId, wedding.id));
+        const pending = await db
+          .select()
+          .from(tables.outboxEvents)
+          .where(eq(tables.outboxEvents.weddingId, wedding.id));
+        for (const item of timeline.items) {
+          const type = "planning." + item.kind + "_created";
+          expect(
+            activity.filter(
+              (event) =>
+                event.eventType === type && event.subjectId === item.id,
+            ),
+          ).toHaveLength(1);
+          expect(
+            pending.filter(
+              (event) =>
+                event.eventType === type &&
+                (event.payload as { subjectId: string }).subjectId === item.id,
+            ),
+          ).toHaveLength(1);
+        }
+        const entry = timeline.items.find(
+          (i) => i.title === "Venue confirmed",
+        )!;
+        await updatePlanningRecord(
+          db,
+          await updateOperation(db, actor.partner, wedding.id, entry.id),
+          entry.id,
+          {
+            kind: "milestone",
+            expectedVersion: entry.version,
+            title: "Our chosen venue",
+            description: null,
+            plannedDate: "2027-04-03",
+            phaseId: entry.phaseId,
+            status: "in_progress",
+            lifecycle: "active",
+          },
+        );
+        expect(
+          await createPlanningRecord(
+            db,
+            await createOperation(db, actor.partner, wedding.id),
+            { kind: "apply_starter_plan" },
+          ),
+        ).toMatchObject({ created: 0 });
+        await db.insert(tables.milestonePhases).values(
+          Array.from({ length: 50 }, (_, index) => ({
+            weddingId: wedding.id,
+            name: "Custom phase " + index,
+            position: 0,
+          })),
+        );
+        for (const [locale, title, phase] of [
+          ["nl", "Bereid de uitnodigingen voor", "Trouwlocatie"],
+          ["fr", "Préparer les invitations", "Lieu de réception"],
+          ["de", "Einladungen vorbereiten", "Hochzeitslocation"],
+        ] as const) {
+          const localized = await readPlanningTimeline(db, {
+            ...input,
+            locale,
+          });
+          expect(localized.phases.map((p) => p.id)).not.toContain(
+            entry.phaseId,
+          );
+          expect(localized.items).toHaveLength(6);
+          expect(localized.items.some((i) => i.title === title)).toBe(true);
+          expect(localized.items.find((i) => i.id === entry.id)).toMatchObject({
+            title: "Our chosen venue",
+            date: "2027-04-03",
+            phase,
+          });
+        }
+      },
+    );
+  });
+  it("keeps undated starter tasks, previews draft checkpoints and creates them only when the first date is entered", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-draft-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor } = await seed(db);
+        const created = await createCoupleWedding(
+          db,
+          authorizeCoupleWeddingCreation({
+            actorId: actor.partner,
+            correlationId: randomUUID(),
+            creationRequestId: randomUUID(),
+            name: "No date yet",
+            timeZone: "Europe/Brussels",
+            weddingDate: null,
+          }),
+        );
+        const weddingId = created.wedding.id,
+          input = { actorId: actor.partner, weddingId };
+        const draft = await readPlanningTimeline(db, {
+          ...input,
+          locale: "fr",
+        });
+        expect(draft.items).toHaveLength(3);
+        expect(
+          draft.items.every((i) => i.kind === "task" && i.date === null),
+        ).toBe(true);
+        expect(draft.draftMilestones).toEqual([
+          "Lieu de réception confirmé",
+          "Liste des invités confirmée",
+          "Derniers préparatifs vérifiés",
+        ]);
+        await updateWeddingSettings(
+          db,
+          await updateOperation(db, actor.partner, weddingId, weddingId),
+          {
+            expectedVersion: 1,
+            name: "Dated",
+            weddingDate: "2028-03-01",
+            timeZone: "Europe/Brussels",
+          },
+        );
+        const dated = await readPlanningTimeline(db, input);
+        expect(dated.items).toHaveLength(6);
+        expect(dated.draftMilestones).toEqual([]);
+        expect(
+          dated.items
+            .filter((i) => i.kind === "task")
+            .map((i) => i.id)
+            .sort(),
+        ).toEqual(draft.items.map((i) => i.id).sort());
+        expect(
+          dated.items
+            .filter((i) => i.kind === "task")
+            .every((i) => i.date === null && i.suggestion?.date),
+        ).toBe(true);
+      },
+    );
+  });
+  it("offers explicit application to an existing workspace without adopting similarly named custom records", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `approved-legacy-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId } = await seed(db);
+        const [custom] = await db
+          .insert(tables.planningTasks)
+          .values({
+            weddingId,
+            title: "Shortlist venues",
+            dueDate: "2027-03-05",
+          })
+          .returning();
+        await updateWeddingSettings(
+          db,
+          await updateOperation(db, actor.partner, weddingId, weddingId),
+          {
+            expectedVersion: 1,
+            name: "Existing workspace",
+            weddingDate: "2028-03-01",
+            timeZone: "Europe/Brussels",
+          },
+        );
+        const input = { actorId: actor.partner, weddingId };
+        expect(await readPlanningTimeline(db, input)).toMatchObject({
+          canApplyStarter: true,
+          items: [{ id: custom!.id }],
+        });
+        const apply = async () =>
+          createPlanningRecord(
+            db,
+            await createOperation(db, actor.partner, weddingId),
+            { kind: "apply_starter_plan" },
+          );
+        expect(await apply()).toMatchObject({ created: 6 });
+        expect(await apply()).toMatchObject({ created: 0 });
+        const timeline = await readPlanningTimeline(db, {
+          ...input,
+          locale: "de",
+        });
+        expect(timeline.items).toHaveLength(7);
+        expect(timeline.items.find((i) => i.id === custom!.id)).toMatchObject({
+          title: "Shortlist venues",
+          date: "2027-03-05",
+          suggestion: null,
+        });
+      },
+    );
+  });
+  it("materializes dated and draft entries once, retains edits and requires confirmation to move dates", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `starter-${randomUUID()}`,
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client),
+          state = await seed(db);
+        const { actor, weddingId } = state;
+        const entries: StarterEntry[] = [
+          {
+            kind: "task",
+            key: "fixture-task",
+            title: "Fixture task",
+            offsetDays: -7,
+          },
+          {
+            kind: "milestone",
+            key: "fixture-milestone",
+            title: "Fixture milestone",
+            topic: "Venue",
+            offsetDays: -1,
+          },
+        ];
+        const apply = async (target = db) =>
+          withAuthorizedTenantTransaction(
+            target,
+            await createOperation(target, actor.partner, weddingId),
+            (call) => materializeStarterPlan(call, new Date(), entries),
+          );
+        const concurrent = new Client({
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        });
+        await concurrent.connect();
+        try {
+          const secondDb = createTestDatabase(concurrent);
+          const results = await Promise.all([apply(), apply(secondDb)]);
+          expect(results.flat()).toMatchObject([{ kind: "task", date: null }]);
+          expect(results.map((result) => result.length).sort()).toEqual([0, 1]);
+        } finally {
+          await concurrent.end();
+        }
+        expect(await apply()).toEqual([]);
+        await db
+          .update(tables.weddings)
+          .set({ weddingDate: "2028-03-01" })
+          .where(eq(tables.weddings.id, weddingId));
+        const [milestone] = await apply();
+        expect(milestone).toMatchObject({
+          kind: "milestone",
+          date: "2028-02-29",
+        });
+        expect(await apply()).toEqual([]);
+        const original = await readPlanningTimeline(db, {
+          actorId: actor.partner,
+          weddingId,
+        });
+        expect(original.phases).toHaveLength(7);
+        expect(original.items.find((i) => i.kind === "task")).toMatchObject({
+          date: null,
+          suggestion: { date: "2028-02-23" },
+        });
+        const id = milestone!.id;
+        const op = () => updateOperation(db, actor.partner, weddingId, id);
+        await updatePlanningRecord(db, await op(), id, {
+          kind: "milestone",
+          expectedVersion: 1,
+          title: "Edited",
+          description: null,
+          plannedDate: "2028-02-20",
+          phaseId: null,
+          status: "in_progress",
+          lifecycle: "active",
+        });
+        await db
+          .update(tables.weddings)
+          .set({ weddingDate: "2028-04-01" })
+          .where(eq(tables.weddings.id, weddingId));
+        expect(await apply()).toEqual([]);
+        const timeline = await readPlanningTimeline(db, {
+          actorId: actor.partner,
+          weddingId,
+        });
+        expect(timeline.items.find((row) => row.id === id)).toMatchObject({
+          date: "2028-02-20",
+          title: "Edited",
+          suggestion: { custom: true, date: "2028-03-31" },
+        });
+        await expect(
+          updatePlanningRecord(db, await op(), id, {
+            kind: "apply_suggested_date",
+            expectedVersion: 2,
+            expectedWeddingDate: "2028-03-01",
+            suggestedDate: "2028-02-29",
+          }),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        await updatePlanningRecord(db, await op(), id, {
+          kind: "apply_suggested_date",
+          expectedVersion: 2,
+          expectedWeddingDate: "2028-04-01",
+          suggestedDate: "2028-03-31",
+        });
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              actorId: actor.partner,
+              weddingId,
+            })
+          ).items.find((row) => row.id === id),
+        ).toMatchObject({ date: "2028-03-31", suggestion: { custom: false } });
+      },
+    );
+  });
+  it("returns scoped timeline items, counts accessible links and persists one versioned same-day order", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `timeline-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId, foreignWeddingId, helperMembershipId } =
+            await seed(db);
+        const day = "2028-02-29";
+        const [task, privateTask] = await db
+          .insert(tables.planningTasks)
+          .values([
+            {
+              weddingId,
+              title: "Mine",
+              ownerMembershipId: helperMembershipId,
+              dueDate: day,
+            },
+            { weddingId, title: "Private to helper", dueDate: day },
+          ])
+          .returning();
+        const [foreign] = await db
+          .insert(tables.planningTasks)
+          .values({
+            weddingId: foreignWeddingId,
+            title: "Foreign",
+            dueDate: day,
+          })
+          .returning();
+        const [milestone] = await db
+          .insert(tables.planningMilestones)
+          .values({ weddingId, title: "Milestone", plannedDate: day })
+          .returning();
+        const op = () =>
+          updateOperation(db, actor.partner, weddingId, milestone!.id);
+        await expect(
+          updatePlanningRecord(db, await op(), milestone!.id, {
+            kind: "milestone_task_link",
+            taskId: foreign!.id,
+            linked: true,
+            expectedVersion: 1,
+          }),
+        ).rejects.toMatchObject({ reason: "invalid" });
+        await updatePlanningRecord(db, await op(), milestone!.id, {
+          kind: "milestone_task_link",
+          taskId: task!.id,
+          linked: true,
+          expectedVersion: 1,
+        });
+        const redundant = await updatePlanningRecord(
+          db,
+          await op(),
+          milestone!.id,
+          {
+            kind: "milestone_task_link",
+            taskId: task!.id,
+            linked: true,
+            expectedVersion: 2,
+          },
+        );
+        expect(redundant.version).toBe(2);
+        await updatePlanningRecord(db, await op(), milestone!.id, {
+          kind: "milestone_task_link",
+          taskId: privateTask!.id,
+          linked: false,
+          expectedVersion: 2,
+        });
+        expect(
+          await db
+            .select()
+            .from(tables.auditEvents)
+            .where(
+              eq(
+                tables.auditEvents.eventType,
+                "planning.milestone_task_link_changed",
+              ),
+            ),
+        ).toHaveLength(1);
+        const ids = [milestone!.id, privateTask!.id, task!.id];
+        const order = {
+          kind: "order_day" as const,
+          day,
+          recordIds: ids,
+          expectedVersion: 0,
+        };
+        await expect(
+          updatePlanningRecord(db, await op(), milestone!.id, {
+            ...order,
+            recordIds: [milestone!.id, foreign!.id, task!.id],
+          }),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        await updatePlanningRecord(db, await op(), milestone!.id, order);
+        await expect(
+          updatePlanningRecord(db, await op(), milestone!.id, order),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        const timeline = await readPlanningTimeline(
+          db,
+          { actorId: actor.partner, weddingId },
+          new Date("2028-02-28T23:30:00Z"),
+        );
+        expect(timeline.today).toBe(day);
+        expect(timeline.items.map((i) => i.id)).toEqual(ids);
+        expect(timeline.items[0]?.linkedTasks).toEqual([
+          { id: task!.id, title: "Mine" },
+        ]);
+        const moveDate = async (date: string, version: number) =>
+          updatePlanningRecord(db, await op(), milestone!.id, {
+            kind: "milestone",
+            expectedVersion: version,
+            title: "Milestone",
+            description: null,
+            plannedDate: date,
+            phaseId: null,
+            status: "not_started",
+            lifecycle: "active",
+          });
+        await moveDate("2028-03-01", 2);
+        await moveDate(day, 3);
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              actorId: actor.partner,
+              weddingId,
+            })
+          ).items.map((i) => i.id),
+        ).toEqual([privateTask!.id, task!.id, milestone!.id]);
+        const scoped = await readPlanningTimeline(db, {
+          actorId: actor.helper,
+          weddingId,
+        });
+        expect(scoped.items.map((i) => i.id)).toEqual([task!.id]);
+        expect(scoped.dayVersions).toEqual({});
+        expect(scoped.trashedMilestones).toEqual([]);
+        await expect(
+          readPlanningTimeline(db, { actorId: actor.outsider, weddingId }),
+        ).rejects.toMatchObject({ reason: "access_denied" });
+      },
+    );
+  });
+  it("pages and filters the full authorized timeline in SQL with a stable tie breaker", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `timeline-pages-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId, helperMembershipId } = await seed(db);
+        const tasks = await db
+          .insert(tables.planningTasks)
+          .values(
+            Array.from({ length: 80 }, (_, i) => ({
+              weddingId,
+              title: "Task " + String(i).padStart(3, "0"),
+              description: "X".repeat(10000),
+              dueDate: "2028-10-10",
+              ownerMembershipId: i === 79 ? helperMembershipId : null,
+            })),
+          )
+          .returning();
+        const [phase] = await db
+          .insert(tables.taskPhases)
+          .values({ weddingId, name: "Off-page phase" })
+          .returning();
+        await db
+          .update(tables.planningTasks)
+          .set({ phaseId: phase!.id })
+          .where(eq(tables.planningTasks.id, tasks[79]!.id));
+        const input = { actorId: actor.partner, weddingId };
+        const first = await readPlanningTimeline(db, input);
+        expect(first.items).toHaveLength(25);
+        expect(JSON.stringify(first).length).toBeLessThan(275000);
+        const second = await readPlanningTimeline(db, {
+          ...input,
+          after: first.next!,
+        });
+        expect(first.items.at(-1)?.neighbors?.following).toBe(
+          second.items[0]?.id,
+        );
+        expect(second.items[0]?.neighbors?.previous).toBe(
+          first.items.at(-1)?.id,
+        );
+        const choices = await readPlanningTimeline(db, {
+          ...input,
+          filters: { section: "task_phases", search: "off-page" },
+        });
+        expect(choices.options).toEqual([
+          { id: phase!.id, name: "Off-page phase" },
+        ]);
+        const ownerChoices = await readPlanningTimeline(db, {
+          ...input,
+          filters: { section: "owners", search: "helper" },
+        });
+        expect(ownerChoices.options.map((o) => o.id)).toEqual([
+          helperMembershipId,
+        ]);
+        const [privatePhase] = await db
+          .insert(tables.taskPhases)
+          .values({ weddingId, name: "Internal only" })
+          .returning();
+        await db
+          .update(tables.planningTasks)
+          .set({ phaseId: privatePhase!.id })
+          .where(eq(tables.planningTasks.id, tasks[0]!.id));
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              actorId: actor.helper,
+              weddingId,
+              filters: { section: "task_phases" },
+            })
+          ).options,
+        ).toEqual([{ id: phase!.id, name: "Off-page phase" }]);
+        expect(second.items).toHaveLength(25);
+        expect(
+          new Set([...first.items, ...second.items].map((i) => i.id)).size,
+        ).toBe(50);
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              ...input,
+              filters: {
+                search: "Task 079",
+                owner: helperMembershipId,
+                from: "2028-10-10",
+                to: "2028-10-10",
+              },
+            })
+          ).items.map((i) => i.id),
+        ).toEqual([tasks[79]!.id]);
+        expect(
+          (
+            await readPlanningTimeline(db, {
+              ...input,
+              actorId: actor.helper,
+              filters: { search: "Task 02" },
+            })
+          ).items,
+        ).toEqual([]);
+      },
+    );
+  });
+  it("moves an item in either direction across a same-day page boundary", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `timeline-boundary-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId } = await seed(db);
+        const input = { actorId: actor.partner, weddingId },
+          day = "2028-10-10";
+        await db.insert(tables.planningTasks).values(
+          Array.from({ length: 26 }, () => ({
+            weddingId,
+            title: "Shared title",
+            dueDate: day,
+          })),
+        );
+        async function boundary() {
+          const first = await readPlanningTimeline(db, input);
+          const second = await readPlanningTimeline(db, {
+            ...input,
+            after: first.next!,
+          });
+          const left = first.items.at(-1)!,
+            right = second.items[0]!;
+          expect(left.neighbors?.following).toBe(right.id);
+          expect(right.neighbors?.previous).toBe(left.id);
+          return {
+            left: left.id,
+            right: right.id,
+            version: first.dayVersions[day] ?? 0,
+          };
+        }
+        const initial = await boundary();
+        const op = await updateOperation(
+          db,
+          actor.partner,
+          weddingId,
+          initial.left,
+        );
+        await updatePlanningRecord(db, op, initial.left, {
+          kind: "move_day_item",
+          day,
+          expectedVersion: initial.version,
+          neighborId: initial.right,
+          place: "after",
+        });
+        const swapped = await boundary();
+        expect([swapped.left, swapped.right]).toEqual([
+          initial.right,
+          initial.left,
+        ]);
+        await updatePlanningRecord(
+          db,
+          await updateOperation(db, actor.partner, weddingId, swapped.right),
+          swapped.right,
+          {
+            kind: "move_day_item",
+            day,
+            expectedVersion: swapped.version,
+            neighborId: swapped.left,
+            place: "before",
+          },
+        );
+        const restored = await boundary();
+        expect([restored.left, restored.right]).toEqual([
+          initial.left,
+          initial.right,
+        ]);
+      },
+    );
+  });
+  it.each(["apply-first", "trash-first"])(
+    "serializes confirmed phase trash with first-date starter assignment (%s)",
+    async (order) => {
+      await withIsolatedTestSchema(
+        config,
+        `phase-confirm-${randomUUID()}`,
+        async ({ client, schemaName }) => {
+          const db = createTestDatabase(client),
+            { actor, weddingId } = await seed(db);
+          const [phase] = await db
+            .insert(tables.milestonePhases)
+            .values({ weddingId, name: "Venue" })
+            .returning();
+          await createPlanningRecord(
+            db,
+            await createOperation(db, actor.partner, weddingId),
+            { kind: "apply_starter_plan" },
+          );
+          await db
+            .update(tables.weddings)
+            .set({ weddingDate: "2028-03-01" })
+            .where(eq(tables.weddings.id, weddingId));
+          const other = new Client({
+            connectionString: config.connectionString,
+            options: `-c search_path=${schemaName},public`,
+          });
+          await other.connect();
+          try {
+            const second = createTestDatabase(other);
+            // Keep the first committed operation's row locks until the other
+            // connection has actually blocked on its phase mutation/read.
+            const apply = async (target: TestDatabase) =>
+              createPlanningRecord(
+                target,
+                await createOperation(target, actor.partner, weddingId),
+                { kind: "apply_starter_plan" },
+              );
+            const trash = async (target: TestDatabase) =>
+              updatePlanningRecord(
+                target,
+                await updateOperation(
+                  target,
+                  actor.partner,
+                  weddingId,
+                  phase!.id,
+                ),
+                phase!.id,
+                {
+                  kind: "milestone_phase",
+                  expectedVersion: 1,
+                  name: "Venue",
+                  position: 0,
+                  hidden: false,
+                  lifecycle: "trashed",
+                  confirmedAssignmentCount: 0,
+                },
+              );
+            const otherPid = (await other.query("select pg_backend_pid() pid"))
+              .rows[0].pid;
+            const first = order === "apply-first" ? apply : trash,
+              waiting = order === "apply-first" ? trash : apply;
+            let pending: Promise<unknown> | undefined;
+            await db.transaction(async (transaction) => {
+              await first(transaction);
+              pending = waiting(second).then(
+                () => null,
+                (error: unknown) => error,
+              );
+              for (let i = 0; i < 200; i++) {
+                const wait = await client.query(
+                  "SELECT cardinality(pg_blocking_pids($1)) n",
+                  [otherPid],
+                );
+                if (wait.rows[0].n > 0) return;
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              throw new Error("expected phase contention");
+            });
+            const error = await pending;
+            if (order === "apply-first")
+              expect(error).toMatchObject({ reason: "conflict" });
+            else expect(error).toBeNull();
+            const [result] = await db
+              .select()
+              .from(tables.planningMilestones)
+              .where(eq(tables.planningMilestones.title, "Venue confirmed"));
+            expect(result!.phaseId).toBe(
+              order === "apply-first" ? phase!.id : null,
+            );
+          } finally {
+            await other.end();
+          }
+        },
+      );
+    },
+  );
+  it.each(["edit-first", "trash-first"])(
+    "keeps a consistent phase/milestone lock order for an ordinary title edit (%s)",
+    async (order) => {
+      await withIsolatedTestSchema(
+        config,
+        `phase-edit-${randomUUID()}`,
+        async ({ client, schemaName }) => {
+          const db = createTestDatabase(client),
+            { actor, weddingId } = await seed(db);
+          const [phase] = await db
+            .insert(tables.milestonePhases)
+            .values({ weddingId, name: "Venue" })
+            .returning();
+          const [milestone] = await db
+            .insert(tables.planningMilestones)
+            .values({
+              weddingId,
+              phaseId: phase!.id,
+              title: "Initial",
+              plannedDate: "2028-04-04",
+            })
+            .returning();
+          const other = new Client({
+            connectionString: config.connectionString,
+            options: `-c search_path=${schemaName},public`,
+          });
+          await other.connect();
+          try {
+            const second = createTestDatabase(other),
+              pid = (await other.query("select pg_backend_pid() pid")).rows[0]
+                .pid;
+            const edit = async (target: TestDatabase) =>
+              updatePlanningRecord(
+                target,
+                await updateOperation(
+                  target,
+                  actor.partner,
+                  weddingId,
+                  milestone!.id,
+                ),
+                milestone!.id,
+                {
+                  kind: "milestone",
+                  expectedVersion: 1,
+                  title: "Edited",
+                  description: null,
+                  plannedDate: "2028-04-04",
+                  phaseId: phase!.id,
+                  status: "not_started",
+                  lifecycle: "active",
+                },
+              );
+            const trash = async (target: TestDatabase) =>
+              updatePlanningRecord(
+                target,
+                await updateOperation(
+                  target,
+                  actor.partner,
+                  weddingId,
+                  phase!.id,
+                ),
+                phase!.id,
+                {
+                  kind: "milestone_phase",
+                  expectedVersion: 1,
+                  name: "Venue",
+                  position: 0,
+                  hidden: false,
+                  lifecycle: "trashed",
+                  confirmedAssignmentCount: 1,
+                },
+              );
+            let pending: Promise<unknown> | undefined;
+            await db.transaction(async (tx) => {
+              if (order === "edit-first") await edit(tx);
+              else
+                await client.query(
+                  "SELECT id FROM milestone_phases WHERE id=$1 FOR UPDATE",
+                  [phase!.id],
+                );
+              pending = (
+                order === "edit-first" ? trash(second) : edit(second)
+              ).then(
+                () => null,
+                (error: unknown) => error,
+              );
+              for (let i = 0; i < 200; i++) {
+                const result = await client.query(
+                  "SELECT cardinality(pg_blocking_pids($1)) n",
+                  [pid],
+                );
+                if (result.rows[0].n > 0) break;
+                if (i === 199) throw new Error("expected phase contention");
+                await new Promise((resolve) => setTimeout(resolve, 5));
+              }
+              if (order === "trash-first") await trash(tx);
+            });
+            if (order === "trash-first")
+              expect(await pending).toMatchObject({ reason: "conflict" });
+            else expect(await pending).toBeNull();
+            const [row] = await db
+              .select()
+              .from(tables.planningMilestones)
+              .where(eq(tables.planningMilestones.id, milestone!.id));
+            expect(row).toMatchObject({
+              phaseId: null,
+              title: order === "trash-first" ? "Initial" : "Edited",
+            });
+          } finally {
+            await other.end();
+          }
+        },
+      );
+    },
+  );
+  it("rejects stale assignment counts and hands a confirmed trash generation to lifecycle once", async () => {
+    await withIsolatedTestSchema(
+      config,
+      `deletion-${randomUUID()}`,
+      async ({ client }) => {
+        const db = createTestDatabase(client),
+          { actor, weddingId } = await seed(db);
+        const [phase] = await db
+          .insert(tables.milestonePhases)
+          .values({ weddingId, name: "Phase" })
+          .returning();
+        const [milestone] = await db
+          .insert(tables.planningMilestones)
+          .values({
+            weddingId,
+            title: "Milestone",
+            plannedDate: "2028-01-01",
+            phaseId: phase!.id,
+          })
+          .returning();
+        const id = phase!.id,
+          op = () => updateOperation(db, actor.partner, weddingId, id);
+        const trash = {
+          kind: "milestone_phase" as const,
+          expectedVersion: 1,
+          name: "Phase",
+          position: 0,
+          hidden: false,
+          lifecycle: "trashed" as const,
+        };
+        const now = new Date("2027-01-01T00:00:00Z");
+        await expect(
+          updatePlanningRecord(
+            db,
+            await op(),
+            id,
+            { ...trash, confirmedAssignmentCount: 0 },
+            now,
+          ),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        expect(
+          (await db.select().from(tables.planningMilestones))[0]?.phaseId,
+        ).toBe(id);
+        await updatePlanningRecord(
+          db,
+          await op(),
+          id,
+          { ...trash, confirmedAssignmentCount: 1 },
+          now,
+        );
+        const request = {
+          kind: "request_permanent_deletion" as const,
+          target: "milestone_phase" as const,
+          confirmed: true as const,
+          expectedVersion: 2,
+        };
+        await expect(
+          updatePlanningRecord(
+            db,
+            await op(),
+            id,
+            { ...request, target: "milestone" },
+            now,
+          ),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        await updatePlanningRecord(db, await op(), id, request, now);
+        await updatePlanningRecord(db, await op(), id, request, now);
+        expect(
+          await db
+            .select()
+            .from(tables.outboxEvents)
+            .where(
+              eq(
+                tables.outboxEvents.eventType,
+                "planning.permanent_deletion_requested",
+              ),
+            ),
+        ).toHaveLength(1);
+        expect((await db.select().from(tables.planningMilestones))[0]?.id).toBe(
+          milestone!.id,
+        );
+        await expect(
+          updatePlanningRecord(
+            db,
+            await op(),
+            id,
+            request,
+            new Date("2027-01-31T00:00:00Z"),
+          ),
+        ).rejects.toMatchObject({ reason: "conflict" });
+        await updatePlanningRecord(
+          db,
+          await op(),
+          id,
+          { ...trash, expectedVersion: 2, lifecycle: "active" },
+          now,
+        );
+        await expect(
+          updatePlanningRecord(db, await op(), id, request, now),
+        ).rejects.toMatchObject({ reason: "conflict" });
       },
     );
   });

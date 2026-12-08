@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
+import { Timeline } from "../weddings/[weddingId]/timeline/timeline";
 import { AppShell } from "../../components/app-shell";
 import { readServerEnvironment } from "../../lib/env";
 import { weddingMessages } from "../../lib/wedding-messages";
@@ -101,6 +102,56 @@ export default async function AppShellReviewPage({
     query.single === "true",
     locale,
   );
+  if (requested === "timeline" && query.timeline === "true") {
+    const row = {
+      date: "2027-06-12",
+      description: null,
+      status: "not_started" as const,
+      owner: null,
+      ownerId: null,
+      phase: null,
+      phaseId: null,
+      version: 1,
+      suggestion: null,
+      neighbors: null,
+      linkedTaskCount: 0,
+      linkedTasks: [],
+    };
+    return (
+      <AppShell model={model}>
+        <Timeline
+          weddingId={weddingId}
+          locale={locale}
+          data={{
+            today: "2027-06-01",
+            weddingDate: "2027-06-12",
+            items: [
+              {
+                ...row,
+                kind: "task",
+                id: "019a1f5e-70a0-7000-8000-000000000004",
+                title: "Synthetic planning task",
+              },
+              {
+                ...row,
+                kind: "milestone",
+                id: "019a1f5e-70a0-7000-8000-000000000005",
+                title: "Synthetic milestone",
+              },
+            ],
+            canEdit: false,
+            phases: [],
+            trashedMilestones: [],
+            dayVersions: {},
+            draftMilestones: [],
+            options: [],
+            nextCursor: null,
+            canApplyStarter: false,
+          }}
+        />
+      </AppShell>
+    );
+  }
   return (
     <AppShell model={model}>
       <p className="eyebrow">Responsive shell review · synthetic content</p>

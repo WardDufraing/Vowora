@@ -91,6 +91,7 @@ export {
 export type { PlannerPrivateDatabase } from "./planner-private.js";
 export {
   createPlanningRecord,
+  readPlanningTimeline,
   listPlanningWorkspace,
   updatePlanningRecord,
   PlanningUnavailableError,

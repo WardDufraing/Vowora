@@ -2,6 +2,8 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodePlanningCursor,
+  decodeTimelineCursor,
+  encodeTimelineCursor,
   encodePlanningCursor,
   PlanningCursorError,
 } from "./planning-cursor";
@@ -58,4 +60,33 @@ describe("planning cursor", () => {
         PlanningCursorError,
       );
   });
+});
+
+it("binds timeline sort position and permission version to the query signature", () => {
+  const position = {
+    bucket: 1,
+    day: "2028-02-28",
+    rank: 2147483647,
+    stamp: "2028-02-28 11:10:09.123456",
+    id: afterId,
+  };
+  const token = encodeTimelineCursor(
+    secret,
+    "query-hash",
+    "scope:1",
+    "2028-02-29",
+    position,
+  );
+  expect(decodeTimelineCursor(secret, "query-hash", token)).toMatchObject({
+    position,
+    scope: "scope:1",
+    today: "2028-02-29",
+  });
+  expect(() => decodeTimelineCursor(secret, "another-filter", token)).toThrow();
+  expect(() =>
+    decodeTimelineCursor("other-secret", "query-hash", token),
+  ).toThrow();
+  expect(() =>
+    decodeTimelineCursor(secret, "query-hash", token + ".extra"),
+  ).toThrow();
 });
