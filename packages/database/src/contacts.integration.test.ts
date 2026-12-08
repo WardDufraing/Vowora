@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import pg from "pg";
 import { eq } from "drizzle-orm";
 import { describe, it, expect } from "vitest";
 import { authorizeWeddingServerOperation } from "@vowora/domain";
@@ -230,6 +231,221 @@ describe("wedding contact records", () => {
         reason: "unavailable",
       });
       await expect(operation(db, actor.helper, weddingId)).rejects.toThrow();
+    });
+  });
+  it("rejects a future-version editor while the owner's visibility change is uncommitted", async () => {
+    await withIsolatedTestSchema(
+      config,
+      randomUUID(),
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client);
+        const { actor, weddingId } = await seed(db);
+        const partner2 = createUuidV7();
+        await db.insert(tables.user).values({
+          id: partner2,
+          name: "Second partner",
+          email: "second@example.test",
+          emailVerified: true,
+        });
+        await db
+          .insert(tables.weddingMemberships)
+          .values({ weddingId, actorId: partner2, role: "partner" });
+        const record = await createContact(
+          db,
+          await operation(db, actor.partner, weddingId),
+          { ...fields, requestId: randomUUID() },
+        );
+        const editor = await operation(db, partner2, weddingId, record.id);
+        const writer = new pg.Client({
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        });
+        await writer.connect();
+        try {
+          await writer.query("BEGIN");
+          await writer.query(
+            "UPDATE wedding_contacts SET visibility='private',version=2 WHERE id=$1",
+            [record.id],
+          );
+          await client.query("SET lock_timeout='1s'");
+          await expect(
+            changeContact(db, editor, record.id, {
+              kind: "update",
+              input: { ...fields, expectedVersion: 2 },
+            }),
+          ).rejects.toMatchObject({ reason: "conflict" });
+          await writer.query("COMMIT");
+          expect(
+            await readContact(db, partner2, weddingId, record.id),
+          ).toMatchObject({ visibility: "private", version: 2 });
+        } finally {
+          await writer.end();
+        }
+      },
+    );
+  });
+  it("serializes writes and new appointments with concurrent membership revocation", async () => {
+    await withIsolatedTestSchema(
+      config,
+      randomUUID(),
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client);
+        const { actor, weddingId } = await seed(db);
+        const {
+          rows: [backend],
+        } = await client.query("SELECT pg_backend_pid() AS pid");
+        const admin = new pg.Client({
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        });
+        await admin.connect();
+        try {
+          for (const revokeWriter of [true, false]) {
+            const helper = createUuidV7();
+            await db.insert(tables.user).values({
+              id: helper,
+              name: "Helper",
+              email: helper + "@example.test",
+              emailVerified: true,
+            });
+            const [member] = await db
+              .insert(tables.weddingMemberships)
+              .values({
+                weddingId,
+                actorId: helper,
+                role: "helper",
+                permissionOverrides: [
+                  {
+                    area: "contacts",
+                    action: "edit",
+                    effect: "allow",
+                    scope: "explicitly_shared",
+                  },
+                ],
+              })
+              .returning();
+            const privateFields = {
+              ...fields,
+              types: ["guest"],
+              visibility: "private" as const,
+            };
+            const contact = await createContact(
+              db,
+              await operation(db, actor.partner, weddingId),
+              {
+                ...privateFields,
+                requestId: randomUUID(),
+                appointedMembershipIds: revokeWriter ? [member!.id] : [],
+              },
+            );
+            const allowed = await operation(
+              db,
+              revokeWriter ? helper : actor.partner,
+              weddingId,
+              contact.id,
+            );
+            await admin.query("BEGIN");
+            await admin.query(
+              "UPDATE wedding_memberships SET status='revoked' WHERE id=$1",
+              [member!.id],
+            );
+            let done = false;
+            const result = changeContact(db, allowed, contact.id, {
+              kind: "update",
+              input: {
+                ...privateFields,
+                expectedVersion: 1,
+                ...(revokeWriter
+                  ? {}
+                  : { appointedMembershipIds: [member!.id] }),
+              },
+            })
+              .then(
+                () => true,
+                () => false,
+              )
+              .finally(() => {
+                done = true;
+              });
+            let blocked = false;
+            const deadline = Date.now() + 5000;
+            while (!done && !blocked && Date.now() < deadline) {
+              const state = await admin.query(
+                "SELECT pg_backend_pid() = ANY(pg_blocking_pids($1)) AS blocked",
+                [backend.pid],
+              );
+              blocked = state.rows[0].blocked;
+              if (!blocked)
+                await new Promise((resolve) => setTimeout(resolve, 10));
+            }
+            await admin.query("COMMIT");
+            expect(await result).toBe(false);
+            expect(blocked).toBe(true);
+            expect(
+              await readContact(db, actor.partner, weddingId, contact.id),
+            ).toMatchObject({
+              version: 1,
+              appointedMembershipIds: revokeWriter ? [member!.id] : [],
+            });
+          }
+        } finally {
+          await admin.end();
+        }
+      },
+    );
+  });
+  it("emits private delivery facts only when appointments affect access, including preserved rosters across visibility changes", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const [helper] = await db
+        .select()
+        .from(tables.weddingMemberships)
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      const record = await createContact(
+        db,
+        await operation(db, actor.partner, weddingId),
+        {
+          ...fields,
+          requestId: randomUUID(),
+          appointedMembershipIds: [helper!.id],
+        },
+      );
+      const notices = () =>
+        db
+          .select()
+          .from(tables.outboxEvents)
+          .where(
+            eq(tables.outboxEvents.eventType, "contact.appointments_changed"),
+          )
+          .orderBy(tables.outboxEvents.eventId);
+      expect(await notices()).toEqual([]);
+      for (const [version, visibility] of [
+        [1, "private"],
+        [2, "shared"],
+      ] as const) {
+        await changeContact(
+          db,
+          await operation(db, actor.partner, weddingId, record.id),
+          record.id,
+          {
+            kind: "update",
+            input: { ...fields, expectedVersion: version, visibility },
+          },
+        );
+      }
+      expect((await notices()).map((event) => event.payload)).toEqual([
+        {
+          subjectId: record.id,
+          addedMembershipIds: [helper!.id],
+          removedMembershipIds: [],
+        },
+        {
+          subjectId: record.id,
+          addedMembershipIds: [],
+          removedMembershipIds: [helper!.id],
+        },
+      ]);
     });
   });
   it("applies the owner's appointments to private records, current permissions, duplicate sources and pages", async () => {
@@ -543,6 +759,50 @@ describe("wedding contact records", () => {
           requestId: randomUUID(),
         }),
       ).resolves.toMatchObject({ types: ["vendor", "Quartet"] });
+      const originalLabel = "Temporary shared label";
+      const labelRecord = await createContact(
+        db,
+        await operation(db, actor.partner, weddingId),
+        { ...fields, types: [originalLabel], requestId: randomUUID() },
+      );
+      const originalInput = {
+        ...fields,
+        types: [originalLabel],
+        requestId: randomUUID(),
+      };
+      const copy = await createContact(
+        db,
+        await operation(db, a.planner, weddingId),
+        originalInput,
+      );
+      await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, labelRecord.id),
+        labelRecord.id,
+        { kind: "archive", input: { expectedVersion: 1 } },
+      );
+      await changeContact(
+        db,
+        await operation(db, a.planner, weddingId, copy.id),
+        copy.id,
+        {
+          kind: "update",
+          input: { ...fields, types: ["vendor"], expectedVersion: 1 },
+        },
+      );
+      expect(
+        await createContact(
+          db,
+          await operation(db, a.planner, weddingId),
+          originalInput,
+        ),
+      ).toMatchObject({ id: copy.id, version: 2, types: ["vendor"] });
+      await expect(
+        createContact(db, await operation(db, a.planner, weddingId), {
+          ...originalInput,
+          requestId: randomUUID(),
+        }),
+      ).rejects.toMatchObject({ reason: "unavailable" });
       // A stale staff assignment pointing at a different organization's access must fail closed.
       const [foreignAssignment] = await db
         .select()
