@@ -56,8 +56,21 @@ const planningInteractionTables = [
   "planning_task_collaborators",
   "planning_task_dependencies",
 ] as const;
+const contactMutableColumns = [
+  "name",
+  "role",
+  "company",
+  "address",
+  "notes",
+  "types",
+  "methods",
+  "visibility",
+  "archived",
+  "version",
+] as const;
 const allApplicationTables = [
   "schema_metadata",
+  "wedding_contacts",
   ...appendOnlyTables,
   ...authTables,
   ...weddingMutableTables,
@@ -143,6 +156,7 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
   if ((plannerPrivateTables as readonly string[]).includes(tableName)) {
     return new Set(["SELECT", "INSERT"]);
   }
+  if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
   if ((planningTables as readonly string[]).includes(tableName)) {
     return new Set([
       "SELECT",
@@ -283,6 +297,14 @@ function expectedColumnPrivileges(
         : []),
     ]);
   }
+  if (tableName === "wedding_contacts")
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...((contactMutableColumns as readonly string[]).includes(columnName)
+        ? ["UPDATE"]
+        : []),
+    ]);
   if ((planningTables as readonly string[]).includes(tableName)) {
     const mutable: Readonly<Record<string, readonly string[]>> = {
       timeline_day_orders: ["record_ids", "version"],
@@ -574,6 +596,12 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE ${plannerPrivate} TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "wedding_contacts" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE (${contactMutableColumns.map(quoteIdentifier).join(", ")}) ON TABLE "wedding_contacts" TO ${role}`,
     );
     await client.query(`GRANT SELECT, INSERT ON TABLE ${planning} TO ${role}`);
     await client.query(
@@ -1066,7 +1094,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 30) {
+  if (allApplicationTables.length !== 31) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

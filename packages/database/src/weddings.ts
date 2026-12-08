@@ -763,7 +763,7 @@ export class DatabaseWeddingAuthorizationState<
     readonly actorId: string;
     readonly authorizationSession?: unknown;
     readonly recordId: string;
-  }) {
+  }): ReturnType<ServerAuthorizationState["loadWeddingRecord"]> {
     const session = this.session(input.authorizationSession);
     const [task] = await session
       .select({

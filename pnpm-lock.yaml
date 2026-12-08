@@ -239,6 +239,9 @@ importers:
       '@neondatabase/serverless':
         specifier: 1.2.1
         version: 1.2.1
+      '@vowora/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@vowora/domain':
         specifier: workspace:*
         version: link:../domain

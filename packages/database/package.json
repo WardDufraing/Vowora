@@ -34,6 +34,7 @@
   },
   "dependencies": {
     "@neondatabase/serverless": "1.2.1",
+    "@vowora/contracts": "workspace:*",
     "@vowora/domain": "workspace:*",
     "drizzle-orm": "0.45.4",
     "pg": "8.23.1",

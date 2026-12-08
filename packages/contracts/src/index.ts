@@ -1,4 +1,11 @@
 import { z } from "zod";
+import {
+  archiveContactSchema,
+  createContactSchema,
+  updateContactSchema,
+  contactViewSchema,
+  contactQuerySchema,
+} from "./contacts.js";
 
 export const correlationIdSchema = z.uuid().describe("Request correlation ID");
 
@@ -786,6 +793,18 @@ export type OrganizationInvitation = z.infer<
 export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
+
+export const contactResponseSchema = z.strictObject({
+  data: contactViewSchema,
+  meta: responseMetadataSchema,
+});
+export const contactCollectionResponseSchema = z.strictObject({
+  data: z.strictObject({
+    items: z.array(contactViewSchema),
+    nextCursor: z.string().nullable(),
+  }),
+  meta: responseMetadataSchema,
+});
 
 const problemResponse = (description: string) => ({
   description,
@@ -2366,6 +2385,199 @@ export const openApiDocument = {
         },
       },
     },
+    "/api/v1/weddings/{weddingId}/contacts": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      get: {
+        operationId: "listWeddingContacts",
+        description: "First page of active visible contacts.",
+
+        responses: {
+          "200": {
+            description: "First page of active visible contacts.",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/ContactCollectionResponse",
+                },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+      post: {
+        operationId: "createWeddingContact",
+        description: "Create a manual contact.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/CreateContact" },
+            },
+          },
+        },
+        responses: {
+          "201": {
+            description: "Create a manual contact.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ContactResponse" },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "409": problemResponse(
+            "Request conflicts with current contact state.",
+          ),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+    },
+    "/api/v1/weddings/{weddingId}/contacts/search": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      post: {
+        operationId: "searchWeddingContacts",
+        description:
+          "Search or filter visible contacts, including likely duplicates of a visible source. Send search terms and pagination in the JSON body.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ContactQuery" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description:
+              "Search or filter visible contacts, including likely duplicates of a visible source. Send search terms and pagination in the JSON body.",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/ContactCollectionResponse",
+                },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+    },
+    "/api/v1/weddings/{weddingId}/contacts/{contactId}": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+        {
+          name: "contactId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      get: {
+        operationId: "readWeddingContact",
+        description: "Read an active visible contact.",
+
+        responses: {
+          "200": {
+            description: "Read an active visible contact.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ContactResponse" },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+      put: {
+        operationId: "updateWeddingContact",
+        description: "Replace editable fields at the expected version.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/UpdateContact" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Replace editable fields at the expected version.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ContactResponse" },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "409": problemResponse(
+            "Request conflicts with current contact state.",
+          ),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+      delete: {
+        operationId: "archiveWeddingContact",
+        description: "Archive a contact while preserving its identity.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/ArchiveContact" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Archive a contact while preserving its identity.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/ContactResponse" },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact input."),
+          "401": authenticationFailure,
+          "403": problemResponse("The requested contacts are unavailable."),
+          "409": problemResponse(
+            "Request conflicts with current contact state.",
+          ),
+          "503": problemResponse("Contacts are temporarily unavailable."),
+        },
+      },
+    },
     "/api/v1/weddings/{weddingId}/planning": {
       parameters: [
         {
@@ -2640,6 +2852,30 @@ export const openApiDocument = {
         organizationWeddingExitResponseSchema,
         { target: "draft-2020-12" },
       ),
+      CreateContact: z.toJSONSchema(createContactSchema, {
+        target: "draft-2020-12",
+        io: "input",
+      }),
+      UpdateContact: z.toJSONSchema(updateContactSchema, {
+        target: "draft-2020-12",
+        io: "input",
+      }),
+      ArchiveContact: z.toJSONSchema(archiveContactSchema, {
+        target: "draft-2020-12",
+        io: "input",
+      }),
+      ContactQuery: z.toJSONSchema(contactQuerySchema, {
+        target: "draft-2020-12",
+        io: "input",
+      }),
+      ContactResponse: z.toJSONSchema(contactResponseSchema, {
+        target: "draft-2020-12",
+        io: "input",
+      }),
+      ContactCollectionResponse: z.toJSONSchema(
+        contactCollectionResponseSchema,
+        { target: "draft-2020-12", io: "input" },
+      ),
       CreatePlanningRecordRequest: z.toJSONSchema(
         createPlanningRecordRequestSchema,
         { target: "draft-2020-12" },
@@ -2714,3 +2950,5 @@ export const openApiDocument = {
     },
   },
 } as const;
+
+export * from "./contacts.js";

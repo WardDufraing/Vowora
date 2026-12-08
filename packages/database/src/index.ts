@@ -154,3 +154,12 @@ export type {
   TenantScopeValues,
   TransactionHost,
 } from "./tenant.js";
+
+export {
+  ContactAuthorizationState,
+  ContactError,
+  readContact,
+  listContacts,
+  createContact,
+  changeContact,
+} from "./contacts.js";

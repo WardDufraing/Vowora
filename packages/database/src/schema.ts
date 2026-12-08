@@ -1500,3 +1500,50 @@ export const milestoneTaskLinks = pgTable(
     }).onDelete("cascade"),
   ],
 );
+
+export const weddingContacts = pgTable(
+  "wedding_contacts",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    creatorActorId: uuid("creator_actor_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    name: text("name").notNull(),
+    role: text("role"),
+    company: text("company"),
+    address: text("address"),
+    notes: text("notes"),
+    types: text("types").array().notNull(),
+    methods: jsonb("methods")
+      .$type<import("@vowora/contracts").ContactFields["methods"]>()
+      .notNull(),
+    visibility: text("visibility").$type<"shared" | "private">().notNull(),
+    archived: boolean("archived").default(false).notNull(),
+    version: integer("version").default(1).notNull(),
+  },
+  (table) => [
+    foreignKey({
+      columns: [table.weddingId, table.creatorActorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    uniqueIndex("wedding_contacts_create_request_idx").on(
+      table.weddingId,
+      table.creatorActorId,
+      table.requestId,
+    ),
+    uniqueIndex("wedding_contacts_wedding_id_idx").on(
+      table.weddingId,
+      table.id,
+    ),
+    check(
+      "wedding_contacts_shape",
+      sql`length(btrim(${table.name})) between 1 and 200 and ${table.visibility} in ('shared','private') and ${table.version} > 0 and cardinality(${table.types}) <= 32 and jsonb_typeof(${table.methods}) = 'array' and jsonb_array_length(${table.methods}) <= 40`,
+    ),
+  ],
+);
