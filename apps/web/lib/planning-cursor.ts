@@ -7,7 +7,8 @@ const cursorPayloadSchema = z.strictObject({
   actorId: z.string().min(1).max(128),
   weddingId: z.uuidv7(),
   permissionScopeVersion: z.string().min(1).max(256),
-  kind: z.enum(["task", "milestone"]),
+  kind: z.enum(["task", "milestone", "contact"]),
+  queryHash: z.string().length(64).optional(),
   sort: z.literal("id_asc"),
   limit: z.number().int().min(1).max(100),
   afterId: z.uuidv7(),
@@ -74,6 +75,7 @@ export function decodePlanningCursor(
     value.weddingId !== expected.weddingId ||
     value.permissionScopeVersion !== expected.permissionScopeVersion ||
     value.kind !== expected.kind ||
+    value.queryHash !== expected.queryHash ||
     value.limit !== expected.limit
   )
     throw new PlanningCursorError();

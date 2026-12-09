@@ -85,6 +85,20 @@
       "when": 1795966821227,
       "tag": "0011_timeline_templates",
       "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1796733201472,
+      "tag": "0012_wedding_contacts",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1796751597443,
+      "tag": "0013_contact_appointments",
+      "breakpoints": true
     }
   ]
 }

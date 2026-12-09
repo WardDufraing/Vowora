@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(12);
+      expect(journal.rowCount).toBe(14);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -264,6 +264,25 @@ describe("persistent migration workflow", () => {
          VALUES ($1, $2, $3, 'partner', 'active', '[]'::jsonb)`,
         ["019a27f0-67b7-7000-8000-000000000007", weddingId, userId],
       );
+      const contactId = "019a27f0-67b7-7000-8000-000000000050";
+      await runtime.query(
+        `INSERT INTO wedding_contacts (id,wedding_id,creator_actor_id,request_id,request_fingerprint,name,types,methods,visibility)
+         VALUES ($1,$2,$3,$4,$5,'Synthetic contact',ARRAY['vendor'],'[]'::jsonb,'shared')`,
+        [contactId, weddingId, userId, randomUUID(), "a".repeat(64)],
+      );
+      await runtime.query(
+        "UPDATE wedding_contacts SET name = 'Changed', version = 2 WHERE id = $1",
+        [contactId],
+      );
+      for (const statement of [
+        "UPDATE wedding_contacts SET creator_actor_id = creator_actor_id WHERE id = $1",
+        "UPDATE wedding_contacts SET wedding_id = wedding_id WHERE id = $1",
+        "UPDATE wedding_contacts SET request_id = request_id WHERE id = $1",
+        "DELETE FROM wedding_contacts WHERE id = $1",
+      ])
+        await expect(runtime.query(statement, [contactId])).rejects.toThrow(
+          /permission denied/,
+        );
       await expect(
         runtime.query(
           "UPDATE wedding_memberships SET role = 'planner' WHERE wedding_id = $1",

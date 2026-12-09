@@ -49,8 +49,8 @@
 | 07-c | Planner handover and private notes | 07-b | In review | [Brief](steps/07-c.md) |
 | 08-a | Task and milestone domain | 07-c | Done | [Brief](steps/08-a.md) |
 | 08-b | Task interactions and dependencies | 08-a | Done (owner review waiver) | [Brief](steps/08-b.md) |
-| 08-c | Timeline views and reusable templates | 08-b | In review | [Brief](steps/08-c.md) |
-| 09-a | Contact records and visibility | 08-c | Not started | [Brief](steps/09-a.md) |
+| 08-c | Timeline views and reusable templates | 08-b | Done | [Brief](steps/08-c.md) |
+| 09-a | Contact records and visibility | 08-c | In review | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a | Not started | [Brief](steps/09-b.md) |
 | 09-c | Contact screens and permission tests | 09-b | Not started | [Brief](steps/09-c.md) |
 | 10-a | Guest groups and confirmation | 09-c | Not started | [Brief](steps/10-a.md) |
@@ -98,6 +98,8 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-12-08 — The owner merged [08-c PR #91](https://github.com/WardDufraing/Vowora/pull/91) at `a9ae44a`. 09-a started from that commit.
 
 - 2026-11-30 — Owner approved all six starter entries and their offsets. [PR #91](https://github.com/WardDufraing/Vowora/pull/91) implements the catalog; see [08-c verification](implementation/08-c-timeline-templates.md). Owner merge remains pending.
 
