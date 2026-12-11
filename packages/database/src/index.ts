@@ -159,7 +159,15 @@ export {
   ContactAuthorizationState,
   ContactError,
   readContact,
+  listScheduleEmergencyContacts,
   listContacts,
   createContact,
   changeContact,
 } from "./contacts.js";
+
+export {
+  VendorContactAuthorizationState,
+  readScheduleVendorDayContact,
+  readVendorContacts,
+  changeVendorContact,
+} from "./vendor-contacts.js";

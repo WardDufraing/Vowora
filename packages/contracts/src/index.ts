@@ -5,6 +5,8 @@ import {
   updateContactSchema,
   contactViewSchema,
   contactQuerySchema,
+  vendorContactChangeSchema,
+  vendorContactsSchema,
 } from "./contacts.js";
 
 export const correlationIdSchema = z.uuid().describe("Request correlation ID");
@@ -2385,6 +2387,71 @@ export const openApiDocument = {
         },
       },
     },
+    "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts": {
+      parameters: ["weddingId", "vendorId"].map((name) => ({
+        name,
+        in: "path",
+        required: true,
+        schema: { type: "string", format: "uuid" },
+      })),
+      get: {
+        operationId: "readVendorContacts",
+        description:
+          "Resolve visible linked contact records and designations. Vendor editors also receive the relationship version and indicators for designations needing review.",
+        responses: {
+          "200": {
+            description: "Visible vendor contacts.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/VendorContactsResponse" },
+              },
+            },
+          },
+          "400": problemResponse("Invalid identifiers."),
+          "401": authenticationFailure,
+          "403": problemResponse("Vendor unavailable."),
+          "503": problemResponse("Contacts temporarily unavailable."),
+        },
+      },
+    },
+    "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts/{contactId}": {
+      parameters: ["weddingId", "vendorId", "contactId"].map((name) => ({
+        name,
+        in: "path",
+        required: true,
+        schema: { type: "string", format: "uuid" },
+      })),
+      patch: {
+        operationId: "changeVendorContact",
+        description:
+          "Link, unlink, change a role or explicitly set a designation with vendor Edit and contact View.",
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/VendorContactChange" },
+            },
+          },
+        },
+        responses: {
+          "200": {
+            description: "Updated relationship version.",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/VendorContactVersionResponse",
+                },
+              },
+            },
+          },
+          "400": problemResponse("Invalid contact relationship."),
+          "401": authenticationFailure,
+          "403": problemResponse("Vendor or contact unavailable."),
+          "409": problemResponse("Reload the vendor contacts."),
+          "503": problemResponse("Contacts temporarily unavailable."),
+        },
+      },
+    },
     "/api/v1/weddings/{weddingId}/contacts": {
       parameters: [
         {
@@ -2851,6 +2918,21 @@ export const openApiDocument = {
       OrganizationWeddingExitResponse: z.toJSONSchema(
         organizationWeddingExitResponseSchema,
         { target: "draft-2020-12" },
+      ),
+      VendorContactChange: z.toJSONSchema(vendorContactChangeSchema, {
+        io: "input",
+      }),
+      VendorContactsResponse: z.toJSONSchema(
+        z.strictObject({
+          data: vendorContactsSchema,
+          meta: responseMetadataSchema,
+        }),
+      ),
+      VendorContactVersionResponse: z.toJSONSchema(
+        z.strictObject({
+          data: z.strictObject({ version: z.int().positive() }),
+          meta: responseMetadataSchema,
+        }),
       ),
       CreateContact: z.toJSONSchema(createContactSchema, {
         target: "draft-2020-12",

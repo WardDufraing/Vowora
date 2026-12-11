@@ -5,9 +5,13 @@ import {
   updateContactSchema,
   archiveContactSchema,
   contactQuerySchema,
+  vendorContactChangeSchema,
 } from "@vowora/contracts";
 import {
   ContactAuthorizationState,
+  VendorContactAuthorizationState,
+  readVendorContacts,
+  changeVendorContact,
   ContactError,
   createContact,
   changeContact,
@@ -28,10 +32,18 @@ import {
   PlanningCursorError,
 } from "./planning-cursor";
 
-type Operation = "list" | "search" | "read" | "create" | "update" | "archive";
+type Operation =
+  | "list"
+  | "search"
+  | "read"
+  | "create"
+  | "update"
+  | "archive"
+  | "vendorRead"
+  | "vendorChange";
 export async function contactRequest(
   request: Request,
-  params: { weddingId: string; contactId?: string },
+  params: { weddingId: string; contactId?: string; vendorId?: string },
   operation: Operation,
 ) {
   const correlationId = correlationIdFor(request);
@@ -77,6 +89,32 @@ export async function contactRequest(
       request.method === "GET"
         ? undefined
         : await request.json().catch(() => undefined);
+    if (operation === "vendorRead" || operation === "vendorChange") {
+      const vendorId = pathId.parse(params.vendorId);
+      const action = operation === "vendorRead" ? "view" : "edit";
+      const cap = await authorizeWeddingServerOperation(
+        { actorId },
+        {
+          resource: "existing",
+          weddingId,
+          recordId: vendorId,
+          action,
+          correlationId,
+        },
+        new VendorContactAuthorizationState(db, weddingId, action),
+      );
+      return respond(
+        operation === "vendorRead"
+          ? await readVendorContacts(db, cap, vendorId)
+          : await changeVendorContact(
+              db,
+              cap,
+              vendorId,
+              contactId!,
+              vendorContactChangeSchema.parse(body),
+            ),
+      );
+    }
     if (operation === "read")
       return respond(await readContact(db, actorId, weddingId, contactId!));
     if (operation === "list" || operation === "search") {

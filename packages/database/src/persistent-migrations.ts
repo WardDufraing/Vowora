@@ -66,12 +66,16 @@ const contactMutableColumns = [
   "methods",
   "visibility",
   "archived",
+  "emergency_selected",
   "version",
 ] as const;
 const allApplicationTables = [
   "schema_metadata",
   "wedding_contacts",
   "contact_appointments",
+  "wedding_vendors",
+  "vendor_contact_links",
+  "vendor_record_relationships",
   ...appendOnlyTables,
   ...authTables,
   ...weddingMutableTables,
@@ -157,6 +161,13 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
   if ((plannerPrivateTables as readonly string[]).includes(tableName)) {
     return new Set(["SELECT", "INSERT"]);
   }
+  if (tableName === "vendor_contact_links")
+    return new Set(["SELECT", "INSERT"]);
+  if (
+    tableName === "wedding_vendors" ||
+    tableName === "vendor_record_relationships"
+  )
+    return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT", "DELETE"]);
   if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
@@ -300,6 +311,23 @@ function expectedColumnPrivileges(
         : []),
     ]);
   }
+  if (tableName === "vendor_contact_links")
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(["role", "linked", "is_primary", "is_wedding_day"].includes(
+        columnName,
+      )
+        ? ["UPDATE"]
+        : []),
+    ]);
+  if (tableName === "wedding_vendors" && columnName === "contact_version")
+    return new Set(["SELECT", "UPDATE"]);
+  if (
+    tableName === "wedding_vendors" ||
+    tableName === "vendor_record_relationships"
+  )
+    return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT"]);
   if (tableName === "wedding_contacts")
@@ -601,6 +629,18 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE ${plannerPrivate} TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT ON TABLE "wedding_vendors", "vendor_record_relationships" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("contact_version") ON TABLE "wedding_vendors" TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "vendor_contact_links" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("role","linked","is_primary","is_wedding_day") ON TABLE "vendor_contact_links" TO ${role}`,
     );
     await client.query(
       `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
@@ -928,7 +968,7 @@ async function verifyRuntimeGrants(
     throw new PersistentMigrationError("archived private note guard mismatch");
   }
 
-  const planningGuards = await client.query<{
+  const lifecycleGuards = await client.query<{
     function_name: string;
     function_owner: string;
     is_security_definer: boolean;
@@ -960,14 +1000,36 @@ async function verifyRuntimeGrants(
           'vowora_guard_planning_milestone_lifecycle',
           'vowora_guard_planning_task_lifecycle',
           'vowora_guard_planning_task_dependency_cycle',
-          'vowora_guard_planning_task_interaction_lifecycle'
+          'vowora_guard_planning_task_interaction_lifecycle',
+          'vowora_lock_vendor_access_change'
         )
+        AND (routine.proname <> 'vowora_lock_vendor_access_change'
+             OR trigger.tgrelid = 'public.vendor_record_relationships'::regclass)
         AND routine.pronargs = 0
         AND routine.prorettype = 'trigger'::regtype
         AND routine.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
         AND NOT trigger.tgisinternal
       ORDER BY routine.proname, trigger.tgname`,
   );
+  const vendorGuardName = "vowora_lock_vendor_access_change";
+  const vendorGuards = lifecycleGuards.rows.filter(
+    (row) => row.function_name === vendorGuardName,
+  );
+  const expectedVendorGuard = {
+    function_name: vendorGuardName,
+    function_owner: config.migrationUsername,
+    is_security_definer: false,
+    function_settings: ["search_path=pg_catalog"],
+    function_body:
+      "BEGIN EXECUTE pg_catalog.format('SELECT id FROM %I.wedding_vendors WHERE wedding_id = $1 AND id = $2 FOR UPDATE', TG_TABLE_SCHEMA) USING OLD.wedding_id, OLD.vendor_id; RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END; END;",
+    trigger_name: "vendor_record_relationships_access_lock",
+    trigger_enabled: "O",
+    trigger_type: 27,
+    trigger_column_count: 0,
+    trigger_condition: null,
+  };
+  if (JSON.stringify(vendorGuards) !== JSON.stringify([expectedVendorGuard]))
+    throw new PersistentMigrationError("vendor access guard mismatch");
   const expectedPlanningGuards = [
     {
       function_name: "vowora_apply_milestone_phase_lifecycle",
@@ -1040,8 +1102,11 @@ async function verifyRuntimeGrants(
     },
   ];
   if (
-    JSON.stringify(planningGuards.rows) !==
-    JSON.stringify(expectedPlanningGuards)
+    JSON.stringify(
+      lifecycleGuards.rows.filter(
+        (row) => row.function_name !== vendorGuardName,
+      ),
+    ) !== JSON.stringify(expectedPlanningGuards)
   )
     throw new PersistentMigrationError("planning lifecycle guards mismatch");
 
@@ -1102,7 +1167,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 32) {
+  if (allApplicationTables.length !== 35) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

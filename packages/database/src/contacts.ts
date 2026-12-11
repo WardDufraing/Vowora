@@ -17,6 +17,7 @@ import {
   parseWeddingMembership,
   type AuthorizedServerOperation,
   type WeddingMembership,
+  type WeddingPermissionAction,
   type RecordRelationship,
   createOutboxEventEnvelope,
 } from "@vowora/domain";
@@ -49,7 +50,7 @@ export class ContactError extends Error {
 
 function permits(
   member: WeddingMembership,
-  action: "view" | "edit",
+  action: WeddingPermissionAction,
   relationship: RecordRelationship,
 ) {
   return evaluateWeddingRecordPermission(member, {
@@ -62,7 +63,7 @@ function permits(
   }).allowed;
 }
 
-async function audience<HKT extends PgQueryResultHKT>(
+export async function currentMember<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   actorId: string,
   weddingId: string,
@@ -72,16 +73,28 @@ async function audience<HKT extends PgQueryResultHKT>(
   ).loadWeddingMembership({ actorId, weddingId });
   if (!loaded) throw new ContactError("unavailable");
   const member = parseWeddingMembership(loaded.membership);
+  return { member, scope: loaded.permissionScopeVersion };
+}
+
+async function audience<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  actorId: string,
+  weddingId: string,
+) {
+  const { member, scope } = await currentMember(db, actorId, weddingId);
   if (
     !["workspace", "explicitly_shared", "assigned"].some((rel) =>
       permits(member, "view", rel as RecordRelationship),
     )
   )
     throw new ContactError("unavailable");
-  return { member, scope: loaded.permissionScopeVersion };
+  return { member, scope };
 }
 
-function ownerRelationship(member: WeddingMembership, action: "view" | "edit") {
+function ownerRelationship(
+  member: WeddingMembership,
+  action: WeddingPermissionAction,
+) {
   return permits(member, action, "assigned")
     ? ("assigned" as const)
     : ("explicitly_shared" as const);
@@ -89,7 +102,11 @@ function ownerRelationship(member: WeddingMembership, action: "view" | "edit") {
 
 // A Private contact is a record in the wedding directory, governed by wedding
 // area permissions AND the contact's owner, partner or appointment relationship.
-function visible(member: WeddingMembership, action: "view" | "edit" = "view") {
+export function visible(
+  member: WeddingMembership,
+  action: WeddingPermissionAction = "view",
+  essential = false,
+) {
   const owner = eq(contacts.creatorActorId, member.actorId);
   const appointed = sql`exists(select 1 from ${appointments} join ${weddingMemberships}
     on ${weddingMemberships.id} = ${appointments.membershipId} and ${weddingMemberships.weddingId} = ${appointments.weddingId}
@@ -99,6 +116,14 @@ function visible(member: WeddingMembership, action: "view" | "edit" = "view") {
     eq(contacts.weddingId, member.weddingId),
     eq(contacts.archived, false),
     or(
+      essential && permits(member, action, "essential_contact")
+        ? or(
+            eq(contacts.visibility, "shared"),
+            owner,
+            appointed,
+            member.role === "partner" ? sql`true` : undefined,
+          )
+        : undefined,
       permits(member, action, ownerRelationship(member, action))
         ? owner
         : undefined,
@@ -175,6 +200,7 @@ function view(
     methods,
     visibility,
     version,
+    emergencySelected,
     archived,
   }: Row,
   member: WeddingMembership,
@@ -191,6 +217,7 @@ function view(
     methods,
     visibility,
     version,
+    emergencySelected,
     archived,
   };
 }
@@ -292,7 +319,7 @@ async function lockedMembers<HKT extends PgQueryResultHKT>(
   return result;
 }
 
-async function writer<HKT extends PgQueryResultHKT>(
+export async function writer<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   actorId: string,
   weddingId: string,
@@ -544,6 +571,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
 ) {
   const {
     requestId,
+    emergencySelected = false,
     appointedMembershipIds = [],
     ...fields
   } = createContactSchema.parse(raw);
@@ -562,6 +590,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
       .update(
         JSON.stringify({
           ...fields,
+          ...(emergencySelected ? { emergencySelected } : {}),
           appointedMembershipIds: [...appointedMembershipIds].sort(),
         }),
       )
@@ -572,6 +601,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
         ...fields,
         weddingId: member.weddingId,
         creatorActorId: actorId,
+        emergencySelected,
         requestId,
         requestFingerprint,
       })
@@ -702,4 +732,46 @@ export async function changeContact<HKT extends PgQueryResultHKT>(
       );
     return detail(call.session, member, updated);
   });
+}
+
+// The schedule service supplies a capability for the recipient and schedule it
+// will save or print. Only identifiers and source versions cross this boundary.
+export async function listScheduleEmergencyContacts<
+  HKT extends PgQueryResultHKT,
+>(
+  db: WeddingDatabase<HKT>,
+  operation: AuthorizedServerOperation,
+  scheduleId: string,
+  material: "offline" | "pdf",
+) {
+  if (material !== "offline" && material !== "pdf")
+    throw new ContactError("invalid");
+  const action = material === "pdf" ? "download_export" : "view";
+  return db.transaction(
+    (tx) =>
+      withAuthorizedTenantTransaction(tx, operation, async (call) => {
+        assertAuthorizedRepositoryCall(call, {
+          area: "schedule",
+          action,
+          visibility: "wedding_shared",
+          resource: { kind: "existing", id: scheduleId },
+        });
+        const { member } = await currentMember(
+          call.session,
+          call.authorization.actorId,
+          call.authorization.activeWeddingId!,
+        );
+        return call.session
+          .select({ id: contacts.id, version: contacts.version })
+          .from(contacts)
+          .where(
+            and(
+              eq(contacts.emergencySelected, true),
+              visible(member, action, true),
+            ),
+          )
+          .orderBy(contacts.id);
+      }),
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
 }

@@ -1,19 +1,31 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { GET as getVendor } from "../vendors/[vendorId]/contacts/route";
+import { PATCH as patchVendor } from "../vendors/[vendorId]/contacts/[contactId]/route";
 import { GET, POST } from "./route";
 import { POST as search } from "./search/route";
 import { DELETE, GET as read, PUT } from "./[contactId]/route";
 import { getAuth } from "../../../../../../lib/auth";
-const { session, list, membership, safe, readOne, change, record } = vi.hoisted(
-  () => ({
-    session: vi.fn(),
-    list: vi.fn(),
-    membership: vi.fn(),
-    safe: vi.fn(),
-    readOne: vi.fn(),
-    change: vi.fn(),
-    record: vi.fn(),
-  }),
-);
+const {
+  session,
+  list,
+  membership,
+  safe,
+  readOne,
+  change,
+  record,
+  vendorRead,
+  vendorChange,
+} = vi.hoisted(() => ({
+  session: vi.fn(),
+  list: vi.fn(),
+  membership: vi.fn(),
+  safe: vi.fn(),
+  readOne: vi.fn(),
+  change: vi.fn(),
+  record: vi.fn(),
+  vendorRead: vi.fn(),
+  vendorChange: vi.fn(),
+}));
 vi.mock("../../../../../../lib/auth", () => ({
   getAuth: () => ({ api: { getSession: session } }),
   isSafeStateChangingRequest: safe,
@@ -33,6 +45,12 @@ vi.mock("@vowora/database", async (load) => ({
     loadWeddingMembership = membership;
     loadWeddingRecord = record;
   },
+  VendorContactAuthorizationState: class {
+    loadWeddingMembership = membership;
+    loadWeddingRecord = record;
+  },
+  readVendorContacts: vendorRead,
+  changeVendorContact: vendorChange,
   listContacts: list,
   readContact: readOne,
   changeContact: change,
@@ -106,6 +124,60 @@ describe("contact routes", () => {
       contactId,
       { kind: "archive", input: { expectedVersion: 1 } },
     );
+  });
+  it("uses the vendor capability and validates relationship-only requests", async () => {
+    const vendorId = "019a1f5e-70a0-7000-8000-00000000000a";
+    const ctx = {
+      params: Promise.resolve({
+        weddingId,
+        vendorId: vendorId.toUpperCase(),
+        contactId,
+      }),
+    };
+    membership.mockResolvedValue({
+      membership: {
+        actorId: contactId,
+        weddingId,
+        role: "partner",
+        status: "active",
+        accessExpiresAt: null,
+        permissionOverrides: [],
+      },
+      permissionScopeVersion: "1",
+    });
+    record.mockResolvedValue({
+      area: "vendors",
+      relationship: "workspace",
+      visibility: "wedding_shared",
+      weddingId,
+    });
+    vendorRead.mockResolvedValue({ contacts: [] });
+    expect((await getVendor(request("GET"), ctx)).status).toBe(200);
+    expect(vendorRead).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceId: vendorId, action: "view" }),
+      vendorId,
+    );
+    const change = { kind: "link", role: "Office", expectedVersion: 1 };
+    vendorChange.mockResolvedValue({ version: 2 });
+    expect((await patchVendor(request("PATCH", change), ctx)).status).toBe(200);
+    expect(vendorChange).toHaveBeenCalledWith(
+      {},
+      expect.objectContaining({ resourceId: vendorId, action: "edit" }),
+      vendorId,
+      contactId,
+      change,
+    );
+    expect(
+      (
+        await patchVendor(
+          request("PATCH", { ...change, visibility: "shared" }),
+          ctx,
+        )
+      ).status,
+    ).toBe(400);
+    safe.mockReturnValue(false);
+    expect((await patchVendor(request("PATCH", change), ctx)).status).toBe(403);
   });
   it("passes the verified actor and exact wedding to detail and handles search in the POST body", async () => {
     readOne.mockResolvedValue({ id: contactId });
