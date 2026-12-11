@@ -28,6 +28,7 @@ import {
   weddingOrganizationAccesses,
   weddingOrganizationStaffAssignments,
   organizationMemberships,
+  user,
 } from "./schema.js";
 import {
   DatabaseWeddingAuthorizationState,
@@ -140,6 +141,17 @@ export function visible(
   );
 }
 
+function contactEditRelationship(
+  member: WeddingMembership,
+  owner: string,
+  visibility: ContactFields["visibility"],
+) {
+  if (owner === member.actorId) return ownerRelationship(member, "edit");
+  return visibility === "private" && member.role !== "partner"
+    ? ("explicitly_shared" as const)
+    : ("workspace" as const);
+}
+
 export class ContactAuthorizationState<
   HKT extends PgQueryResultHKT,
 > extends DatabaseWeddingAuthorizationState<HKT> {
@@ -174,12 +186,11 @@ export class ContactAuthorizationState<
       ? {
           weddingId: this.weddingId,
           area: "contacts" as const,
-          relationship:
-            row.owner === input.actorId
-              ? ownerRelationship(member, "edit")
-              : row.visibility === "private" && member.role !== "partner"
-                ? ("explicitly_shared" as const)
-                : ("workspace" as const),
+          relationship: contactEditRelationship(
+            member,
+            row.owner,
+            row.visibility,
+          ),
           visibility: "wedding_shared" as const,
         }
       : undefined;
@@ -207,6 +218,13 @@ function view(
 ) {
   return {
     isOwner: creatorActorId === member.actorId,
+    editable:
+      !archived &&
+      permits(
+        member,
+        "edit",
+        contactEditRelationship(member, creatorActorId, visibility),
+      ),
     id,
     name,
     role,
@@ -226,6 +244,7 @@ async function detail<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   member: WeddingMembership,
   row: Row,
+  editing = false,
 ) {
   const record = view(row, member);
   if (!record.isOwner) return record;
@@ -239,7 +258,50 @@ async function detail<HKT extends PgQueryResultHKT>(
       ),
     )
     .orderBy(appointments.membershipId);
-  return { ...record, appointedMembershipIds: appointed.map(({ id }) => id) };
+  const ownerDetail = {
+    ...record,
+    appointedMembershipIds: appointed.map(({ id }) => id),
+  };
+  if (!editing || !record.editable) return ownerDetail;
+  const rows = await db
+    .select({ membership: weddingMemberships, name: user.name })
+    .from(weddingMemberships)
+    .innerJoin(user, eq(user.id, weddingMemberships.actorId))
+    .where(
+      and(
+        eq(weddingMemberships.weddingId, member.weddingId),
+        eq(weddingMemberships.status, "active"),
+        ne(weddingMemberships.actorId, member.actorId),
+      ),
+    )
+    .orderBy(user.name, weddingMemberships.id);
+  const appointmentOptions: { id: string; name: string }[] = [];
+  const state = new DatabaseWeddingAuthorizationState(db);
+  for (const { membership, name } of rows) {
+    // Planner membership also depends on the current organization assignment.
+    const active =
+      membership.role === "planner"
+        ? (
+            await state.loadWeddingMembership({
+              actorId: membership.actorId,
+              weddingId: member.weddingId,
+            })
+          )?.membership
+        : {
+            actorId: membership.actorId,
+            weddingId: membership.weddingId,
+            role: membership.role,
+            status: membership.status,
+            permissionOverrides: membership.permissionOverrides,
+            accessExpiresAt: membership.accessExpiresAt?.toISOString() ?? null,
+          };
+    if (
+      active &&
+      permits(parseWeddingMembership(active), "view", "explicitly_shared")
+    )
+      appointmentOptions.push({ id: membership.id, name });
+  }
+  return { ...ownerDetail, appointmentOptions };
 }
 
 // Mutation authorization stays current until commit. Existing restriction
@@ -452,11 +514,12 @@ export async function readContact<HKT extends PgQueryResultHKT>(
   actorId: string,
   weddingId: string,
   id: string,
+  editing = false,
 ) {
   return db.transaction(
     async (tx) => {
       const { member } = await audience(tx, actorId, weddingId);
-      return detail(tx, member, await visibleRecord(tx, member, id));
+      return detail(tx, member, await visibleRecord(tx, member, id), editing);
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );

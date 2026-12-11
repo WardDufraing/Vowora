@@ -116,7 +116,15 @@ export async function contactRequest(
       );
     }
     if (operation === "read")
-      return respond(await readContact(db, actorId, weddingId, contactId!));
+      return respond(
+        await readContact(
+          db,
+          actorId,
+          weddingId,
+          contactId!,
+          new URL(request.url).searchParams.get("editing") === "true",
+        ),
+      );
     if (operation === "list" || operation === "search") {
       const query = contactQuerySchema.parse(
         operation === "search" ? body : {},

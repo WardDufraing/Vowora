@@ -78,6 +78,10 @@ export const contactViewSchema = contactFieldsSchema.extend({
   version: z.int().positive(),
   archived: z.boolean(),
   isOwner: z.boolean(),
+  editable: z.boolean(),
+  appointmentOptions: z
+    .array(z.strictObject({ id: z.uuidv7(), name: z.string() }))
+    .optional(),
   appointedMembershipIds: appointedMembershipIds
     .optional()
     .describe("Owner-only detail or mutation result."),
@@ -89,6 +93,7 @@ export const contactQuerySchema = z.strictObject({
   cursor: z.string().min(40).max(2048).optional(),
   limit: z.coerce.number().int().min(1).max(100).default(50),
 });
+export type ContactView = z.infer<typeof contactViewSchema>;
 export type ContactFields = z.infer<typeof contactFieldsSchema>;
 export type CreateContact = z.infer<typeof createContactSchema>;
 export type UpdateContact = z.infer<typeof updateContactSchema>;
