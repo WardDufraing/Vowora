@@ -66,12 +66,16 @@ const contactMutableColumns = [
   "methods",
   "visibility",
   "archived",
+  "emergency_selected",
   "version",
 ] as const;
 const allApplicationTables = [
   "schema_metadata",
   "wedding_contacts",
   "contact_appointments",
+  "wedding_vendors",
+  "vendor_contact_links",
+  "vendor_record_relationships",
   ...appendOnlyTables,
   ...authTables,
   ...weddingMutableTables,
@@ -157,6 +161,13 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
   if ((plannerPrivateTables as readonly string[]).includes(tableName)) {
     return new Set(["SELECT", "INSERT"]);
   }
+  if (tableName === "vendor_contact_links")
+    return new Set(["SELECT", "INSERT"]);
+  if (
+    tableName === "wedding_vendors" ||
+    tableName === "vendor_record_relationships"
+  )
+    return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT", "DELETE"]);
   if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
@@ -300,6 +311,23 @@ function expectedColumnPrivileges(
         : []),
     ]);
   }
+  if (tableName === "vendor_contact_links")
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(["role", "linked", "is_primary", "is_wedding_day"].includes(
+        columnName,
+      )
+        ? ["UPDATE"]
+        : []),
+    ]);
+  if (tableName === "wedding_vendors" && columnName === "contact_version")
+    return new Set(["SELECT", "UPDATE"]);
+  if (
+    tableName === "wedding_vendors" ||
+    tableName === "vendor_record_relationships"
+  )
+    return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT"]);
   if (tableName === "wedding_contacts")
@@ -601,6 +629,18 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE ${plannerPrivate} TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT ON TABLE "wedding_vendors", "vendor_record_relationships" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("contact_version") ON TABLE "wedding_vendors" TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "vendor_contact_links" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE ("role","linked","is_primary","is_wedding_day") ON TABLE "vendor_contact_links" TO ${role}`,
     );
     await client.query(
       `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
@@ -1102,7 +1142,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 32) {
+  if (allApplicationTables.length !== 35) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

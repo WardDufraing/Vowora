@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   contactFieldsSchema,
+  createContactSchema,
   contactQuerySchema,
   updateContactSchema,
 } from "./contacts.js";
@@ -65,6 +66,27 @@ describe("manual contact input", () => {
         ...update,
         appointedMembershipIds: [member, member.toUpperCase()],
       }).success,
+    ).toBe(false);
+  });
+  it("accepts only explicit boolean emergency selections and preserves absent updates", () => {
+    const input = { ...fields, expectedVersion: 1 };
+    expect(updateContactSchema.parse(input)).not.toHaveProperty(
+      "emergencySelected",
+    );
+    expect(
+      updateContactSchema.parse({ ...input, emergencySelected: false })
+        .emergencySelected,
+    ).toBe(false);
+    expect(
+      createContactSchema.parse({
+        ...fields,
+        requestId: "fd1191dc-dfb8-4239-8bae-e1bc665b92d1",
+        emergencySelected: true,
+      }).emergencySelected,
+    ).toBe(true);
+    expect(
+      updateContactSchema.safeParse({ ...input, emergencySelected: "true" })
+        .success,
     ).toBe(false);
   });
   it("bounds and allowlists search", () => {

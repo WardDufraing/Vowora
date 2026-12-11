@@ -54,11 +54,18 @@ const appointedMembershipIds = z
   .describe(
     "Wedding membership IDs appointed by the contact owner. Omit on update to preserve appointments; send an empty array to revoke all.",
   );
+const emergencySelection = z
+  .boolean()
+  .describe(
+    "Explicit selection for emergency contacts in the offline schedule and printable run sheet. Omit on update to preserve the selection.",
+  );
 export const createContactSchema = contactFieldsSchema.extend({
   requestId: z.uuid(),
+  emergencySelected: emergencySelection.optional(),
   appointedMembershipIds: appointedMembershipIds.optional(),
 });
 export const updateContactSchema = contactFieldsSchema.extend({
+  emergencySelected: emergencySelection.optional(),
   appointedMembershipIds: appointedMembershipIds.optional(),
   expectedVersion: z.int().positive(),
 });
@@ -66,6 +73,7 @@ export const archiveContactSchema = z.strictObject({
   expectedVersion: z.int().positive(),
 });
 export const contactViewSchema = contactFieldsSchema.extend({
+  emergencySelected: emergencySelection,
   id: z.uuidv7(),
   version: z.int().positive(),
   archived: z.boolean(),
@@ -85,3 +93,42 @@ export type ContactFields = z.infer<typeof contactFieldsSchema>;
 export type CreateContact = z.infer<typeof createContactSchema>;
 export type UpdateContact = z.infer<typeof updateContactSchema>;
 export type ContactQuery = z.infer<typeof contactQuerySchema>;
+
+const linkVersion = z.int().positive();
+export const vendorContactChangeSchema = z.discriminatedUnion("kind", [
+  z.strictObject({
+    kind: z.literal("link"),
+    role: label.nullable(),
+    expectedVersion: linkVersion,
+  }),
+  z.strictObject({
+    kind: z.literal("role"),
+    role: label.nullable(),
+    expectedVersion: linkVersion,
+  }),
+  z.strictObject({ kind: z.literal("unlink"), expectedVersion: linkVersion }),
+  z.strictObject({
+    kind: z.literal("designation"),
+    designation: z.enum(["primary", "wedding_day"]),
+    selected: z.boolean(),
+    expectedVersion: linkVersion,
+  }),
+]);
+export type VendorContactChange = z.infer<typeof vendorContactChangeSchema>;
+
+export const vendorContactsSchema = z.strictObject({
+  version: linkVersion.optional(),
+  contacts: z.array(
+    z.strictObject({
+      id: z.uuidv7(),
+      name: text(200),
+      version: linkVersion,
+      role: label.nullable(),
+      isPrimary: z.boolean(),
+      isWeddingDay: z.boolean(),
+    }),
+  ),
+  needsReview: z
+    .strictObject({ primary: z.boolean(), weddingDay: z.boolean() })
+    .optional(),
+});

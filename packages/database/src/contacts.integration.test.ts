@@ -13,8 +13,19 @@ import {
   changeContact,
   readContact,
   listContacts,
+  listScheduleEmergencyContacts,
   ContactAuthorizationState,
 } from "./contacts.js";
+import { DatabaseWeddingAuthorizationState } from "./weddings.js";
+import type { WeddingPermissionAction } from "@vowora/domain";
+
+import {
+  VendorContactAuthorizationState,
+  changeVendorContact,
+  readScheduleVendorDayContact,
+  readVendorContacts,
+} from "./vendor-contacts.js";
+
 const config = parseTestMigrationConfig(process.env);
 type TestDatabase = Omit<ReturnType<typeof createTestDatabase>, "$client">;
 
@@ -914,6 +925,461 @@ describe("wedding contact records", () => {
       expect(
         await readContact(db, actor.partner, weddingId, source.id),
       ).toMatchObject({ version: 1, archived: false });
+    });
+  });
+});
+
+// Use a fixture only for the future 15-a schedule record adapter. Both issuance and consumption
+// still use the real wedding membership loader and the central permission engine.
+function relatedOperation(
+  db: TestDatabase,
+  actorId: string,
+  weddingId: string,
+  id: string,
+  area: "schedule" | "vendors",
+  action: WeddingPermissionAction,
+) {
+  class RelatedState extends DatabaseWeddingAuthorizationState<
+    import("drizzle-orm/node-postgres").NodePgQueryResultHKT
+  > {
+    override async loadWeddingRecord(input: {
+      recordId: string;
+      authorizationSession?: unknown;
+    }) {
+      if (input.recordId !== id) return undefined;
+      return {
+        area,
+        visibility: "wedding_shared" as const,
+        relationship: "workspace" as const,
+        weddingId,
+      };
+    }
+  }
+  return authorizeWeddingServerOperation(
+    { actorId },
+    {
+      resource: "existing",
+      weddingId,
+      recordId: id,
+      action,
+      correlationId: randomUUID(),
+    },
+    area === "vendors"
+      ? new VendorContactAuthorizationState(db, weddingId, action)
+      : new RelatedState(db),
+  );
+}
+
+describe("operational contact relationships", () => {
+  it("requires explicit selection, preserves older updates and filters metadata for the recipient and material", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      const create = async (
+        selected?: boolean,
+        visibility: "shared" | "private" = "shared",
+        w = weddingId,
+        a = actor.partner,
+      ) =>
+        createContact(db, await operation(db, a, w), {
+          ...fields,
+          types: ["emergency_contact"],
+          visibility,
+          requestId: randomUUID(),
+          ...(selected !== undefined ? { emergencySelected: selected } : {}),
+        });
+      const unselected = await create();
+      const selected = await create(true);
+      const hidden = await create(true, "private");
+      await create(true, "shared", foreignWeddingId, actor.outsider);
+      const scheduleId = createUuidV7();
+      const metadata = async (
+        a: string,
+        material: "offline" | "pdf",
+        action: WeddingPermissionAction = material === "offline"
+          ? "view"
+          : "download_export",
+      ) =>
+        listScheduleEmergencyContacts(
+          db,
+          await relatedOperation(
+            db,
+            a,
+            weddingId,
+            scheduleId,
+            "schedule",
+            action,
+          ),
+          scheduleId,
+          material,
+        );
+      expect(unselected.emergencySelected).toBe(false);
+      expect(await metadata(actor.partner, "pdf")).toEqual([
+        { id: selected.id, version: 1 },
+        { id: hidden.id, version: 1 },
+      ]);
+      const edit = async (
+        id: string,
+        version: number,
+        patch: { emergencySelected?: boolean } = {},
+      ) =>
+        changeContact(
+          db,
+          await operation(db, actor.partner, weddingId, id),
+          id,
+          {
+            kind: "update",
+            input: { ...fields, expectedVersion: version, ...patch },
+          },
+        );
+      expect(await edit(selected.id, 1)).toMatchObject({
+        emergencySelected: true,
+        version: 2,
+      });
+      await db
+        .update(tables.weddingMemberships)
+        .set({ role: "coordinator" })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      expect(await metadata(actor.helper, "offline")).toEqual([
+        { id: selected.id, version: 2 },
+      ]);
+      await expect(metadata(actor.helper, "pdf", "view")).rejects.toThrow();
+      await db
+        .update(tables.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "schedule",
+              action: "download_export",
+              effect: "allow",
+              scope: "workspace",
+            },
+          ],
+        })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      expect(await metadata(actor.helper, "pdf")).toEqual([]);
+      expect(
+        await edit(selected.id, 2, { emergencySelected: false }),
+      ).toMatchObject({ emergencySelected: false });
+      expect(await metadata(actor.helper, "offline")).toEqual([]);
+      await expect(
+        edit(selected.id, 2, { emergencySelected: true }),
+      ).rejects.toMatchObject({ reason: "conflict" });
+      await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, hidden.id),
+        hidden.id,
+        { kind: "archive", input: { expectedVersion: 1 } },
+      );
+      expect(await metadata(actor.partner, "pdf")).toEqual([]);
+      const beforeRevoke = await relatedOperation(
+        db,
+        actor.helper,
+        weddingId,
+        scheduleId,
+        "schedule",
+        "view",
+      );
+      await db
+        .update(tables.weddingMemberships)
+        .set({ status: "revoked" })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      await expect(
+        listScheduleEmergencyContacts(db, beforeRevoke, scheduleId, "offline"),
+      ).rejects.toThrow();
+    });
+  });
+  it("mutates only the link with specific vendor Edit plus contact View, and rechecks revocation and scope", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      const vendorId = createUuidV7(),
+        other = createUuidV7();
+      await db.insert(tables.weddingVendors).values([
+        { id: vendorId, weddingId },
+        { id: other, weddingId },
+      ]);
+      const grant = {
+        weddingId,
+        vendorId,
+        actorId: actor.helper,
+        relationship: "assigned" as const,
+      };
+      await db.insert(tables.vendorRecordRelationships).values(grant);
+      const vendorPermissions = [
+        { area: "vendors", action: "view", effect: "allow", scope: "assigned" },
+        { area: "vendors", action: "edit", effect: "allow", scope: "assigned" },
+      ];
+      const grantHelper = async (contactView: boolean) =>
+        db
+          .update(tables.weddingMemberships)
+          .set({
+            permissionOverrides: [
+              ...vendorPermissions,
+              ...(contactView
+                ? [
+                    {
+                      area: "contacts",
+                      action: "view",
+                      effect: "allow",
+                      scope: "workspace",
+                    },
+                  ]
+                : []),
+            ],
+          })
+          .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      await grantHelper(true);
+      const contact = async (
+        a: string,
+        w: string,
+        visibility: "shared" | "private",
+      ) =>
+        createContact(db, await operation(db, a, w), {
+          ...fields,
+          visibility,
+          requestId: randomUUID(),
+        });
+      const source = await contact(actor.partner, weddingId, "shared"),
+        hidden = await contact(actor.partner, weddingId, "private"),
+        foreign = await contact(actor.outsider, foreignWeddingId, "shared");
+      const cap = (id = vendorId) =>
+        relatedOperation(db, actor.helper, weddingId, id, "vendors", "edit");
+      const mutate = async (
+        id: string,
+        change: import("@vowora/contracts").VendorContactChange,
+      ) => changeVendorContact(db, await cap(), vendorId, id, change);
+      const link = {
+        kind: "link",
+        role: "Office",
+        expectedVersion: 1,
+      } as const;
+      await expect(cap(other)).rejects.toThrow();
+      for (const id of [hidden.id, foreign.id, createUuidV7()])
+        await expect(mutate(id, link)).rejects.toMatchObject({
+          reason: "unavailable",
+        });
+      await grantHelper(false);
+      await expect(mutate(source.id, link)).rejects.toMatchObject({
+        reason: "unavailable",
+      });
+      await grantHelper(true);
+      await expect(
+        operation(db, actor.helper, weddingId, source.id),
+      ).rejects.toThrow();
+      expect(await mutate(source.id, link)).toEqual({ version: 2 });
+      await expect(mutate(source.id, link)).rejects.toMatchObject({
+        reason: "conflict",
+      });
+      expect(
+        await mutate(source.id, {
+          kind: "role",
+          role: "Day manager",
+          expectedVersion: 2,
+        }),
+      ).toEqual({ version: 3 });
+      expect(
+        await mutate(source.id, {
+          kind: "designation",
+          designation: "primary",
+          selected: true,
+          expectedVersion: 3,
+        }),
+      ).toEqual({ version: 4 });
+      expect(
+        await mutate(source.id, {
+          kind: "designation",
+          designation: "wedding_day",
+          selected: true,
+          expectedVersion: 4,
+        }),
+      ).toEqual({ version: 5 });
+      const scheduleId = createUuidV7();
+      const material = async (who: string) =>
+        readScheduleVendorDayContact(
+          db,
+          {
+            id: scheduleId,
+            operation: await relatedOperation(
+              db,
+              actor.partner,
+              weddingId,
+              scheduleId,
+              "schedule",
+              "download_export",
+            ),
+          },
+          {
+            id: vendorId,
+            operation: await relatedOperation(
+              db,
+              who,
+              weddingId,
+              vendorId,
+              "vendors",
+              "download_export",
+            ),
+          },
+          "pdf",
+        );
+      expect(await material(actor.partner)).toEqual({
+        id: source.id,
+        version: 1,
+      });
+      await expect(material(actor.helper)).rejects.toThrow();
+      expect(
+        await mutate(source.id, { kind: "unlink", expectedVersion: 5 }),
+      ).toEqual({ version: 6 });
+      expect(await material(actor.partner)).toBeNull();
+      expect(
+        await readContact(db, actor.partner, weddingId, source.id),
+      ).toEqual(source);
+      await expect(
+        operation(db, actor.helper, weddingId, source.id),
+      ).rejects.toThrow();
+      const issued = await cap();
+      await db
+        .delete(tables.vendorRecordRelationships)
+        .where(eq(tables.vendorRecordRelationships.vendorId, vendorId));
+      await expect(
+        changeVendorContact(db, issued, vendorId, source.id, {
+          ...link,
+          expectedVersion: 6,
+        }),
+      ).rejects.toThrow();
+      await expect(cap()).rejects.toThrow();
+    });
+  });
+  it("resolves canonical vendor contacts, protects restricted designations and enforces both same-wedding foreign keys", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      const vendorId = createUuidV7();
+      const foreignVendorId = createUuidV7();
+      await db.insert(tables.weddingVendors).values([
+        { id: vendorId, weddingId },
+        { id: foreignVendorId, weddingId: foreignWeddingId },
+      ]);
+      const create = async (
+        a: string,
+        w: string,
+        visibility: "private" | "shared",
+      ) =>
+        createContact(db, await operation(db, a, w), {
+          ...fields,
+          visibility,
+          requestId: randomUUID(),
+        });
+      const day = await create(actor.partner, weddingId, "private"),
+        additional = await create(actor.partner, weddingId, "shared"),
+        foreign = await create(actor.outsider, foreignWeddingId, "shared");
+      const link = {
+        vendorId,
+        weddingId,
+        contactId: day.id,
+        role: "Event manager",
+        isPrimary: true,
+        isWeddingDay: true,
+      };
+      await db.insert(tables.vendorContactLinks).values(link);
+      const insert = (values: typeof tables.vendorContactLinks.$inferInsert) =>
+        db.insert(tables.vendorContactLinks).values(values);
+      for (const invalid of [
+        { ...link, contactId: foreign.id },
+        { ...link, vendorId: foreignVendorId },
+        { ...link, contactId: additional.id, isWeddingDay: false },
+        { ...link, contactId: additional.id, isPrimary: false },
+        link,
+      ])
+        await expect(insert(invalid)).rejects.toThrow();
+      await insert({
+        vendorId,
+        weddingId,
+        contactId: additional.id,
+        role: "Service",
+      });
+      const read = async (a: string, action: "view" | "edit") =>
+        readVendorContacts(
+          db,
+          await relatedOperation(db, a, weddingId, vendorId, "vendors", action),
+          vendorId,
+        );
+      expect((await read(actor.partner, "edit")).contacts).toHaveLength(2);
+      await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, day.id),
+        day.id,
+        {
+          kind: "update",
+          input: {
+            ...fields,
+            visibility: "private",
+            name: "Changed at source",
+            expectedVersion: 1,
+          },
+        },
+      );
+      expect((await read(actor.partner, "view")).contacts[0]).toMatchObject({
+        id: day.id,
+        name: "Changed at source",
+        version: 2,
+        isPrimary: true,
+        isWeddingDay: true,
+      });
+      await db
+        .update(tables.weddingMemberships)
+        .set({
+          role: "coordinator",
+          permissionOverrides: [
+            {
+              area: "vendors",
+              action: "view",
+              effect: "allow",
+              scope: "workspace",
+            },
+            {
+              area: "contacts",
+              action: "view",
+              effect: "allow",
+              scope: "workspace",
+            },
+          ],
+        })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      const limited = await read(actor.helper, "view");
+      expect(limited).not.toHaveProperty("needsReview");
+      expect(limited.contacts.map((c) => c.id)).toEqual([additional.id]);
+      expect(JSON.stringify(limited)).not.toContain(day.id);
+      await expect(read(actor.outsider, "view")).rejects.toThrow();
+      await expect(
+        readVendorContacts(
+          db,
+          await operation(db, actor.partner, weddingId, day.id),
+          vendorId,
+        ),
+      ).rejects.toThrow();
+      await db
+        .update(tables.vendorContactLinks)
+        .set({ linked: false })
+        .where(eq(tables.vendorContactLinks.contactId, day.id));
+      expect(await read(actor.partner, "edit")).toMatchObject({
+        contacts: [{ id: additional.id }],
+        needsReview: { primary: true, weddingDay: true },
+      });
+      await db
+        .update(tables.vendorContactLinks)
+        .set({ linked: true })
+        .where(eq(tables.vendorContactLinks.contactId, day.id));
+      await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, day.id),
+        day.id,
+        { kind: "archive", input: { expectedVersion: 2 } },
+      );
+      expect(await read(actor.partner, "edit")).toMatchObject({
+        contacts: [{ id: additional.id }],
+        needsReview: { primary: true, weddingDay: true },
+      });
     });
   });
 });

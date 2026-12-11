@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(14);
+      expect(journal.rowCount).toBe(16);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -271,7 +271,7 @@ describe("persistent migration workflow", () => {
         [contactId, weddingId, userId, randomUUID(), "a".repeat(64)],
       );
       await runtime.query(
-        "UPDATE wedding_contacts SET name = 'Changed', version = 2 WHERE id = $1",
+        "UPDATE wedding_contacts SET name = 'Changed', emergency_selected = true, version = 2 WHERE id = $1",
         [contactId],
       );
       for (const statement of [
@@ -279,6 +279,9 @@ describe("persistent migration workflow", () => {
         "UPDATE wedding_contacts SET wedding_id = wedding_id WHERE id = $1",
         "UPDATE wedding_contacts SET request_id = request_id WHERE id = $1",
         "DELETE FROM wedding_contacts WHERE id = $1",
+        "INSERT INTO wedding_vendors (id,wedding_id) VALUES ($1,$1)",
+        "UPDATE vendor_contact_links SET vendor_id=$1",
+        "INSERT INTO vendor_record_relationships (wedding_id,vendor_id,actor_id,relationship) VALUES ($1,$1,$1,'assigned')",
       ])
         await expect(runtime.query(statement, [contactId])).rejects.toThrow(
           /permission denied/,

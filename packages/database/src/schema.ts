@@ -1521,6 +1521,7 @@ export const weddingContacts = pgTable(
       .$type<import("@vowora/contracts").ContactFields["methods"]>()
       .notNull(),
     visibility: text("visibility").$type<"shared" | "private">().notNull(),
+    emergencySelected: boolean("emergency_selected").default(false).notNull(),
     archived: boolean("archived").default(false).notNull(),
     version: integer("version").default(1).notNull(),
   },
@@ -1570,6 +1571,97 @@ export const contactAppointments = pgTable(
       name: "contact_appointments_member_fk",
       columns: [table.weddingId, table.membershipId],
       foreignColumns: [weddingMemberships.weddingId, weddingMemberships.id],
+    }).onDelete("restrict"),
+  ],
+);
+
+// The vendor module extends this wedding-scoped identity with its profile.
+// Creating an identity is deliberately separate from linking a contact.
+export const weddingVendors = pgTable(
+  "wedding_vendors",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    contactVersion: integer("contact_version").notNull().default(1),
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+  },
+  (table) => [
+    uniqueIndex("wedding_vendors_wedding_id_idx").on(table.weddingId, table.id),
+  ],
+);
+
+// Record-level grants for wedding vendor projections. The vendor module owns
+// assignment and sharing; relationship writes here never grant vendor access.
+export const vendorRecordRelationships = pgTable(
+  "vendor_record_relationships",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    vendorId: uuid("vendor_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    relationship: text("relationship")
+      .$type<"assigned" | "explicitly_shared">()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("vendor_record_relationships_identity_idx").on(
+      table.weddingId,
+      table.vendorId,
+      table.actorId,
+      table.relationship,
+    ),
+    check(
+      "vendor_record_relationship_kind",
+      sql`${table.relationship} in ('assigned','explicitly_shared')`,
+    ),
+    foreignKey({
+      name: "vendor_record_relationships_vendor_fk",
+      columns: [table.weddingId, table.vendorId],
+      foreignColumns: [weddingVendors.weddingId, weddingVendors.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "vendor_record_relationships_member_fk",
+      columns: [table.weddingId, table.actorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+  ],
+);
+
+export const vendorContactLinks = pgTable(
+  "vendor_contact_links",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    vendorId: uuid("vendor_id").notNull(),
+    contactId: uuid("contact_id").notNull(),
+    role: text("role"),
+    linked: boolean("linked").default(true).notNull(),
+    isPrimary: boolean("is_primary").default(false).notNull(),
+    isWeddingDay: boolean("is_wedding_day").default(false).notNull(),
+  },
+  (table) => [
+    uniqueIndex("vendor_contact_links_identity_idx").on(
+      table.weddingId,
+      table.vendorId,
+      table.contactId,
+    ),
+    uniqueIndex("vendor_contact_links_primary_idx")
+      .on(table.weddingId, table.vendorId)
+      .where(sql`${table.isPrimary}`),
+    uniqueIndex("vendor_contact_links_wedding_day_idx")
+      .on(table.weddingId, table.vendorId)
+      .where(sql`${table.isWeddingDay}`),
+    foreignKey({
+      name: "vendor_contact_links_vendor_fk",
+      columns: [table.weddingId, table.vendorId],
+      foreignColumns: [weddingVendors.weddingId, weddingVendors.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "vendor_contact_links_contact_fk",
+      columns: [table.weddingId, table.contactId],
+      foreignColumns: [weddingContacts.weddingId, weddingContacts.id],
     }).onDelete("restrict"),
   ],
 );

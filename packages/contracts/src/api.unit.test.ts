@@ -198,6 +198,8 @@ describe("API contracts", () => {
       "/api/v1/organizations/{organizationId}/invitations/{invitationId}",
       "/api/v1/organization-invitations/{token}/accept",
       "/api/v1/organization-invitations/pending/{invitationId}/accept",
+      "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts",
+      "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts/{contactId}",
       "/api/v1/weddings/{weddingId}/contacts",
       "/api/v1/weddings/{weddingId}/contacts/search",
       "/api/v1/weddings/{weddingId}/contacts/{contactId}",
