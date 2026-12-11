@@ -1258,14 +1258,12 @@ describe("operational contact relationships", () => {
       await db
         .insert(tables.weddingVendors)
         .values({ id: vendorId, weddingId });
-      await db
-        .insert(tables.vendorRecordRelationships)
-        .values({
-          weddingId,
-          vendorId,
-          actorId: actor.helper,
-          relationship: "assigned",
-        });
+      await db.insert(tables.vendorRecordRelationships).values({
+        weddingId,
+        vendorId,
+        actorId: actor.helper,
+        relationship: "assigned",
+      });
       await db
         .update(tables.weddingMemberships)
         .set({
@@ -1405,14 +1403,12 @@ describe("operational contact relationships", () => {
         await db
           .insert(tables.weddingVendors)
           .values({ id: vendorId, weddingId });
-        await db
-          .insert(tables.vendorRecordRelationships)
-          .values({
-            weddingId,
-            vendorId,
-            actorId: actor.helper,
-            relationship: "assigned",
-          });
+        await db.insert(tables.vendorRecordRelationships).values({
+          weddingId,
+          vendorId,
+          actorId: actor.helper,
+          relationship: "assigned",
+        });
         await db
           .update(tables.weddingMemberships)
           .set({
@@ -1445,15 +1441,13 @@ describe("operational contact relationships", () => {
           });
         const first = await create(),
           second = await create();
-        await db
-          .insert(tables.vendorContactLinks)
-          .values(
-            [first, second].map((c) => ({
-              weddingId,
-              vendorId,
-              contactId: c.id,
-            })),
-          );
+        await db.insert(tables.vendorContactLinks).values(
+          [first, second].map((c) => ({
+            weddingId,
+            vendorId,
+            contactId: c.id,
+          })),
+        );
         const admin = new pg.Client({
           connectionString: config.connectionString,
           options: `-c search_path=${schemaName},public`,
