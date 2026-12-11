@@ -147,6 +147,7 @@ export async function readVendorContacts<HKT extends PgQueryResultHKT>(
         const rows = await call.session
           .select({
             id: contacts.id,
+            linked: links.linked,
             name: contacts.name,
             version: contacts.version,
             role: links.role,
@@ -159,7 +160,6 @@ export async function readVendorContacts<HKT extends PgQueryResultHKT>(
             and(
               eq(links.contactId, contacts.id),
               eq(links.weddingId, contacts.weddingId),
-              eq(links.linked, true),
               visible(member),
             ),
           )
@@ -175,9 +175,11 @@ export async function readVendorContacts<HKT extends PgQueryResultHKT>(
             ),
           )
           .orderBy(links.contactId);
+        const primary = rows.find((row) => row.isPrimary);
+        const weddingDay = rows.find((row) => row.isWeddingDay);
         return {
           contacts: rows.flatMap((row) =>
-            row.id && row.name && row.version
+            row.linked && row.id && row.name && row.version
               ? [
                   {
                     id: row.id,
@@ -194,10 +196,19 @@ export async function readVendorContacts<HKT extends PgQueryResultHKT>(
             ? {
                 version: editor.version,
                 needsReview: {
-                  primary: rows.some((row) => row.isPrimary && row.id === null),
-                  weddingDay: rows.some(
-                    (row) => row.isWeddingDay && row.id === null,
-                  ),
+                  primary:
+                    !!primary && (!primary.linked || primary.id === null),
+                  weddingDay:
+                    !!weddingDay &&
+                    (!weddingDay.linked || weddingDay.id === null),
+                },
+                reviewContactIds: {
+                  ...(primary?.id && !primary.linked
+                    ? { primary: primary.id }
+                    : {}),
+                  ...(weddingDay?.id && !weddingDay.linked
+                    ? { weddingDay: weddingDay.id }
+                    : {}),
                 },
               }
             : {}),
@@ -205,6 +216,31 @@ export async function readVendorContacts<HKT extends PgQueryResultHKT>(
       }),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
+}
+
+// A contact update changes its version and locks the same parent row even
+// when only its private appointments are changed. Recheck after waiting.
+async function lockVisibleContact<HKT extends PgQueryResultHKT>(
+  session: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+  contactId: string,
+) {
+  const contactScope = and(
+    eq(contacts.weddingId, member.weddingId),
+    eq(contacts.id, contactId),
+  );
+  const [lockedSource] = await session
+    .select({ id: contacts.id })
+    .from(contacts)
+    .where(and(contactScope, visible(member)))
+    .for("share");
+  if (!lockedSource) throw new ContactError("unavailable");
+  const [source] = await session
+    .select({ visibility: contacts.visibility })
+    .from(contacts)
+    .where(and(contactScope, visible(member)));
+  if (!source) throw new ContactError("unavailable");
+  return source;
 }
 
 export async function changeVendorContact<HKT extends PgQueryResultHKT>(
@@ -238,21 +274,8 @@ export async function changeVendorContact<HKT extends PgQueryResultHKT>(
       .for("update");
     const editor = await vendorAccess(session, member, vendorId, "edit");
     if (!editor) throw new ContactError("unavailable");
-    const contactScope = and(
-      eq(contacts.weddingId, weddingId),
-      eq(contacts.id, contactId),
-    );
-    const [lockedSource] = await session
-      .select({ id: contacts.id })
-      .from(contacts)
-      .where(and(contactScope, visible(member)))
-      .for("share");
-    if (!lockedSource) throw new ContactError("unavailable");
-    const [source] = await session
-      .select({ visibility: contacts.visibility })
-      .from(contacts)
-      .where(and(contactScope, visible(member)));
-    if (!source) throw new ContactError("unavailable");
+    const source = await lockVisibleContact(session, member, contactId);
+    let touchesPrivate = source.visibility === "private";
     if (editor.version !== change.expectedVersion)
       throw new ContactError("conflict");
     const scope = and(
@@ -273,17 +296,31 @@ export async function changeVendorContact<HKT extends PgQueryResultHKT>(
           .insert(links)
           .values({ weddingId, vendorId, contactId, role: change.role });
     } else {
-      if (!link?.linked) throw new ContactError("unavailable");
+      if (
+        !link ||
+        (!link.linked && !(change.kind === "designation" && !change.selected))
+      )
+        throw new ContactError("unavailable");
       if (change.kind === "designation") {
         const flag =
           change.designation === "primary" ? "isPrimary" : "isWeddingDay";
         if (change.selected) {
-          // This request explicitly names the replacement; no automatic
-          // promotion occurs when a link or its source becomes unavailable.
-          await session
-            .update(links)
-            .set({ [flag]: false })
+          const [previous] = await session
+            .select({ id: links.contactId })
+            .from(links)
             .where(and(scope, eq(links[flag], true)));
+          if (previous && previous.id !== contactId) {
+            const replaced = await lockVisibleContact(
+              session,
+              member,
+              previous.id,
+            );
+            touchesPrivate ||= replaced.visibility === "private";
+            await session
+              .update(links)
+              .set({ [flag]: false })
+              .where(and(scope, eq(links.contactId, previous.id)));
+          }
         }
         await session
           .update(links)
@@ -306,7 +343,7 @@ export async function changeVendorContact<HKT extends PgQueryResultHKT>(
       .set({ contactVersion: version })
       .where(vendorScope);
     // Keep contact identities, roles, and private changes out of shared activity.
-    if (source.visibility === "shared")
+    if (!touchesPrivate)
       await emitPlanningEvent(
         call,
         "vendor.contacts_updated",

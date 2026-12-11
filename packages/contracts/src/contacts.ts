@@ -128,6 +128,12 @@ export const vendorContactsSchema = z.strictObject({
       isWeddingDay: z.boolean(),
     }),
   ),
+  reviewContactIds: z
+    .strictObject({
+      primary: z.uuidv7().optional(),
+      weddingDay: z.uuidv7().optional(),
+    })
+    .optional(),
   needsReview: z
     .strictObject({ primary: z.boolean(), weddingDay: z.boolean() })
     .optional(),

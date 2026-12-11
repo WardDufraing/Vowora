@@ -810,6 +810,26 @@ describe("persistent migration workflow", () => {
     ).resolves.toBeUndefined();
   });
 
+  it("rejects a disabled vendor access lock until the trigger is restored", async () => {
+    const admin = await administrator();
+    try {
+      await admin.query(
+        "ALTER TABLE vendor_record_relationships DISABLE TRIGGER vendor_record_relationships_access_lock",
+      );
+      await expect(runPersistentMigration(config("verify"))).rejects.toThrow(
+        "vendor access guard mismatch",
+      );
+    } finally {
+      await admin.query(
+        "ALTER TABLE vendor_record_relationships ENABLE TRIGGER vendor_record_relationships_access_lock",
+      );
+      await admin.end();
+    }
+    await expect(
+      runPersistentMigration(config("verify")),
+    ).resolves.toBeUndefined();
+  });
+
   it("fails verification when a planning lifecycle guard drifts", async () => {
     const admin = await administrator();
     try {

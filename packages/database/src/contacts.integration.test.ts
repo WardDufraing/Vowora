@@ -1250,6 +1250,328 @@ describe("operational contact relationships", () => {
       await expect(cap()).rejects.toThrow();
     });
   });
+  it("checks View on a displaced designation and clears a visible unlinked designation without relinking", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const vendorId = createUuidV7();
+      await db
+        .insert(tables.weddingVendors)
+        .values({ id: vendorId, weddingId });
+      await db
+        .insert(tables.vendorRecordRelationships)
+        .values({
+          weddingId,
+          vendorId,
+          actorId: actor.helper,
+          relationship: "assigned",
+        });
+      await db
+        .update(tables.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "vendors",
+              action: "view",
+              effect: "allow",
+              scope: "assigned",
+            },
+            {
+              area: "vendors",
+              action: "edit",
+              effect: "allow",
+              scope: "assigned",
+            },
+            {
+              area: "contacts",
+              action: "view",
+              effect: "allow",
+              scope: "workspace",
+            },
+          ],
+        })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+      const create = async (visibility: "shared" | "private") =>
+        createContact(db, await operation(db, actor.partner, weddingId), {
+          ...fields,
+          visibility,
+          requestId: randomUUID(),
+        });
+      const previous = await create("private"),
+        replacement = await create("shared");
+      await db.insert(tables.vendorContactLinks).values([
+        {
+          weddingId,
+          vendorId,
+          contactId: previous.id,
+          isPrimary: true,
+          isWeddingDay: true,
+        },
+        { weddingId, vendorId, contactId: replacement.id },
+      ]);
+      const change = async (
+        actorId: string,
+        contactId: string,
+        input: import("@vowora/contracts").VendorContactChange,
+      ) =>
+        changeVendorContact(
+          db,
+          await relatedOperation(
+            db,
+            actorId,
+            weddingId,
+            vendorId,
+            "vendors",
+            "edit",
+          ),
+          vendorId,
+          contactId,
+          input,
+        );
+      const read = async (actorId: string) =>
+        readVendorContacts(
+          db,
+          await relatedOperation(
+            db,
+            actorId,
+            weddingId,
+            vendorId,
+            "vendors",
+            "view",
+          ),
+          vendorId,
+        );
+      for (const designation of ["primary", "wedding_day"] as const) {
+        await expect(
+          change(actor.helper, replacement.id, {
+            kind: "designation",
+            designation,
+            selected: true,
+            expectedVersion: 1,
+          }),
+        ).rejects.toMatchObject({ reason: "unavailable" });
+      }
+      expect(await read(actor.partner)).toMatchObject({
+        version: 1,
+        contacts: [
+          { id: previous.id, isPrimary: true, isWeddingDay: true },
+          { id: replacement.id, isPrimary: false, isWeddingDay: false },
+        ],
+      });
+      await change(actor.partner, previous.id, {
+        kind: "unlink",
+        expectedVersion: 1,
+      });
+      const restricted = await read(actor.helper);
+      expect(restricted).toMatchObject({
+        needsReview: { primary: true, weddingDay: true },
+        reviewContactIds: {},
+      });
+      expect(JSON.stringify(restricted)).not.toContain(previous.id);
+      expect(await read(actor.partner)).toMatchObject({
+        needsReview: { primary: true, weddingDay: true },
+        reviewContactIds: { primary: previous.id, weddingDay: previous.id },
+      });
+      await change(actor.partner, previous.id, {
+        kind: "designation",
+        designation: "wedding_day",
+        selected: false,
+        expectedVersion: 2,
+      });
+      await change(actor.partner, replacement.id, {
+        kind: "designation",
+        designation: "primary",
+        selected: true,
+        expectedVersion: 3,
+      });
+      expect(await read(actor.partner)).toMatchObject({
+        version: 4,
+        needsReview: { primary: false, weddingDay: false },
+        reviewContactIds: {},
+        contacts: [
+          { id: replacement.id, isPrimary: true, isWeddingDay: false },
+        ],
+      });
+    });
+  });
+  it("serializes competing designations and waits for an uncommitted record-grant revocation", async () => {
+    await withIsolatedTestSchema(
+      config,
+      randomUUID(),
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client);
+        const { actor, weddingId } = await seed(db);
+        const vendorId = createUuidV7();
+        await db
+          .insert(tables.weddingVendors)
+          .values({ id: vendorId, weddingId });
+        await db
+          .insert(tables.vendorRecordRelationships)
+          .values({
+            weddingId,
+            vendorId,
+            actorId: actor.helper,
+            relationship: "assigned",
+          });
+        await db
+          .update(tables.weddingMemberships)
+          .set({
+            permissionOverrides: [
+              {
+                area: "vendors",
+                action: "view",
+                effect: "allow",
+                scope: "assigned",
+              },
+              {
+                area: "vendors",
+                action: "edit",
+                effect: "allow",
+                scope: "assigned",
+              },
+              {
+                area: "contacts",
+                action: "view",
+                effect: "allow",
+                scope: "workspace",
+              },
+            ],
+          })
+          .where(eq(tables.weddingMemberships.actorId, actor.helper));
+        const create = async () =>
+          createContact(db, await operation(db, actor.partner, weddingId), {
+            ...fields,
+            requestId: randomUUID(),
+          });
+        const first = await create(),
+          second = await create();
+        await db
+          .insert(tables.vendorContactLinks)
+          .values(
+            [first, second].map((c) => ({
+              weddingId,
+              vendorId,
+              contactId: c.id,
+            })),
+          );
+        const admin = new pg.Client({
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        });
+        await admin.connect();
+        const {
+          rows: [backend],
+        } = await client.query("SELECT pg_backend_pid() AS pid");
+        const waitForVendorLock = async () => {
+          const deadline = Date.now() + 5000;
+          while (Date.now() < deadline) {
+            const {
+              rows: [row],
+            } = await admin.query(
+              "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked",
+              [backend.pid],
+            );
+            if (row.blocked) return;
+            await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          throw new Error(
+            "Vendor contact writer never waited for the other transaction",
+          );
+        };
+        try {
+          const adminDb = createTestDatabase(admin);
+          const firstOp = await relatedOperation(
+            adminDb,
+            actor.helper,
+            weddingId,
+            vendorId,
+            "vendors",
+            "edit",
+          );
+          const competingOp = await relatedOperation(
+            db,
+            actor.helper,
+            weddingId,
+            vendorId,
+            "vendors",
+            "edit",
+          );
+          const designation = {
+            kind: "designation" as const,
+            designation: "primary" as const,
+            selected: true,
+            expectedVersion: 1,
+          };
+          let competing: Promise<unknown> | undefined;
+          await adminDb.transaction(async (tx) => {
+            await changeVendorContact(
+              tx,
+              firstOp,
+              vendorId,
+              first.id,
+              designation,
+            );
+            competing = changeVendorContact(
+              db,
+              competingOp,
+              vendorId,
+              second.id,
+              designation,
+            ).then(
+              () => null,
+              (err) => err,
+            );
+            await waitForVendorLock();
+          });
+          expect(await competing).toMatchObject({ reason: "conflict" });
+          const authorized = await relatedOperation(
+            db,
+            actor.helper,
+            weddingId,
+            vendorId,
+            "vendors",
+            "edit",
+          );
+          let revoked: Promise<unknown> | undefined;
+          await adminDb.transaction(async (tx) => {
+            await tx
+              .delete(tables.vendorRecordRelationships)
+              .where(eq(tables.vendorRecordRelationships.vendorId, vendorId));
+            revoked = changeVendorContact(db, authorized, vendorId, second.id, {
+              ...designation,
+              expectedVersion: 2,
+            }).then(
+              () => null,
+              (err) => err,
+            );
+            await waitForVendorLock();
+          });
+          expect(await revoked).toMatchObject({ reason: "unavailable" });
+          const result = await readVendorContacts(
+            db,
+            await relatedOperation(
+              db,
+              actor.partner,
+              weddingId,
+              vendorId,
+              "vendors",
+              "view",
+            ),
+            vendorId,
+          );
+          expect(result).toMatchObject({
+            version: 2,
+            contacts: [
+              { id: first.id, isPrimary: true },
+              { id: second.id, isPrimary: false },
+            ],
+          });
+        } finally {
+          await admin.end();
+        }
+      },
+    );
+  });
   it("resolves canonical vendor contacts, protects restricted designations and enforces both same-wedding foreign keys", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);
@@ -1284,14 +1606,48 @@ describe("operational contact relationships", () => {
       await db.insert(tables.vendorContactLinks).values(link);
       const insert = (values: typeof tables.vendorContactLinks.$inferInsert) =>
         db.insert(tables.vendorContactLinks).values(values);
-      for (const invalid of [
-        { ...link, contactId: foreign.id },
-        { ...link, vendorId: foreignVendorId },
-        { ...link, contactId: additional.id, isWeddingDay: false },
-        { ...link, contactId: additional.id, isPrimary: false },
-        link,
-      ])
-        await expect(insert(invalid)).rejects.toThrow();
+      for (const [values, constraint] of [
+        [
+          {
+            ...link,
+            contactId: foreign.id,
+            isPrimary: false,
+            isWeddingDay: false,
+          },
+          "vendor_contact_links_contact_fk",
+        ],
+        [
+          {
+            ...link,
+            vendorId: foreignVendorId,
+            isPrimary: false,
+            isWeddingDay: false,
+          },
+          "vendor_contact_links_vendor_fk",
+        ],
+      ] as const) {
+        await expect(insert(values)).rejects.toMatchObject({
+          cause: { code: "23503", constraint },
+        });
+      }
+      for (const [values, constraint] of [
+        [
+          { ...link, contactId: additional.id, isWeddingDay: false },
+          "vendor_contact_links_primary_idx",
+        ],
+        [
+          { ...link, contactId: additional.id, isPrimary: false },
+          "vendor_contact_links_wedding_day_idx",
+        ],
+        [
+          { ...link, isPrimary: false, isWeddingDay: false },
+          "vendor_contact_links_identity_idx",
+        ],
+      ] as const) {
+        await expect(insert(values)).rejects.toMatchObject({
+          cause: { code: "23505", constraint },
+        });
+      }
       await insert({
         vendorId,
         weddingId,

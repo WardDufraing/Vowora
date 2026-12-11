@@ -968,7 +968,7 @@ async function verifyRuntimeGrants(
     throw new PersistentMigrationError("archived private note guard mismatch");
   }
 
-  const planningGuards = await client.query<{
+  const lifecycleGuards = await client.query<{
     function_name: string;
     function_owner: string;
     is_security_definer: boolean;
@@ -1000,14 +1000,36 @@ async function verifyRuntimeGrants(
           'vowora_guard_planning_milestone_lifecycle',
           'vowora_guard_planning_task_lifecycle',
           'vowora_guard_planning_task_dependency_cycle',
-          'vowora_guard_planning_task_interaction_lifecycle'
+          'vowora_guard_planning_task_interaction_lifecycle',
+          'vowora_lock_vendor_access_change'
         )
+        AND (routine.proname <> 'vowora_lock_vendor_access_change'
+             OR trigger.tgrelid = 'public.vendor_record_relationships'::regclass)
         AND routine.pronargs = 0
         AND routine.prorettype = 'trigger'::regtype
         AND routine.prolang = (SELECT oid FROM pg_language WHERE lanname = 'plpgsql')
         AND NOT trigger.tgisinternal
       ORDER BY routine.proname, trigger.tgname`,
   );
+  const vendorGuardName = "vowora_lock_vendor_access_change";
+  const vendorGuards = lifecycleGuards.rows.filter(
+    (row) => row.function_name === vendorGuardName,
+  );
+  const expectedVendorGuard = {
+    function_name: vendorGuardName,
+    function_owner: config.migrationUsername,
+    is_security_definer: false,
+    function_settings: ["search_path=pg_catalog"],
+    function_body:
+      "BEGIN EXECUTE pg_catalog.format('SELECT id FROM %I.wedding_vendors WHERE wedding_id = $1 AND id = $2 FOR UPDATE', TG_TABLE_SCHEMA) USING OLD.wedding_id, OLD.vendor_id; RETURN CASE WHEN TG_OP = 'DELETE' THEN OLD ELSE NEW END; END;",
+    trigger_name: "vendor_record_relationships_access_lock",
+    trigger_enabled: "O",
+    trigger_type: 27,
+    trigger_column_count: 0,
+    trigger_condition: null,
+  };
+  if (JSON.stringify(vendorGuards) !== JSON.stringify([expectedVendorGuard]))
+    throw new PersistentMigrationError("vendor access guard mismatch");
   const expectedPlanningGuards = [
     {
       function_name: "vowora_apply_milestone_phase_lifecycle",
@@ -1080,8 +1102,11 @@ async function verifyRuntimeGrants(
     },
   ];
   if (
-    JSON.stringify(planningGuards.rows) !==
-    JSON.stringify(expectedPlanningGuards)
+    JSON.stringify(
+      lifecycleGuards.rows.filter(
+        (row) => row.function_name !== vendorGuardName,
+      ),
+    ) !== JSON.stringify(expectedPlanningGuards)
   )
     throw new PersistentMigrationError("planning lifecycle guards mismatch");
 
