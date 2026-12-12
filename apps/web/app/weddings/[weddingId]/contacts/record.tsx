@@ -1,5 +1,11 @@
 "use client";
-import { useState, useRef, useEffect, useCallback } from "react";
+import {
+  useState,
+  useRef,
+  useEffect,
+  useCallback,
+  useSyncExternalStore,
+} from "react";
 import {
   contactFieldsSchema,
   suggestedContactTypes,
@@ -13,7 +19,8 @@ import { weddingMessages } from "../../../../lib/wedding-messages";
 import type { AppLocale } from "../../../../i18n/messages";
 import { useWorkspaceNavigationGuard } from "../../../../components/app-shell";
 import {
-  DirectoryBackLink,
+  ContactNavigationLink,
+  hasContactDirectoryContext,
   ContactResults,
   contactPath,
   typeLabel,
@@ -28,6 +35,7 @@ export function ContactDetail({
   directoryScope,
 }: Props & { directoryScope: string }) {
   const l = contactMessages[locale];
+  const keepDirectory = hasContactDirectoryContext(directoryScope, contact.id);
   const [sourceDenied, setSourceDenied] = useState(false);
   const denySource = useCallback(() => {
     setSourceDenied(true);
@@ -39,21 +47,22 @@ export function ContactDetail({
   if (sourceDenied) return <p role="alert">{l.denied}</p>;
   return (
     <>
-      <DirectoryBackLink
-        weddingId={weddingId}
-        locale={locale}
-        scope={directoryScope}
-        contactId={contact.id}
-      />
+      <ContactNavigationLink
+        href={contactPath(weddingId, locale)}
+        keepDirectory={keepDirectory}
+      >
+        {l.back}
+      </ContactNavigationLink>
       <header>
         <h1>{contact.name}</h1>
         {contact.editable && (
-          <a
+          <ContactNavigationLink
+            keepDirectory={keepDirectory}
             className="button"
             href={contactPath(weddingId, locale, contact.id + "/edit")}
           >
             {l.edit}
-          </a>
+          </ContactNavigationLink>
         )}
       </header>
       <dl>
@@ -117,16 +126,27 @@ export function ContactDetail({
 const otherType = (type: string) =>
   !suggestedContactTypes.some((s) => s === type);
 type Method = ContactFields["methods"][number];
+// Server-rendered form values must stay read-only until React has hydrated
+// them. Hydration can otherwise reset the current text selection mid-edit.
+const subscribeToHydration = () => () => {};
 export function ContactEditor({
   weddingId,
   locale,
   contact,
+  directoryScope,
   canDefineTypes,
 }: Omit<Props, "contact"> & {
   contact?: ContactView;
+  directoryScope?: string;
   canDefineTypes: boolean;
 }) {
   const l = contactMessages[locale];
+  const hydrated = useSyncExternalStore(
+    subscribeToHydration,
+    () => true,
+    () => false,
+  );
+  const keepDirectory = hasContactDirectoryContext(directoryScope, contact?.id);
   const form = useRef<HTMLFormElement>(null);
   const guard = useWorkspaceNavigationGuard();
   const back = contactPath(weddingId, locale, contact?.id);
@@ -279,7 +299,9 @@ export function ContactEditor({
           locale,
           archive ? undefined : record.id,
         );
-        if (guard) guard.replaceAfterSave(target);
+        if (guard && keepDirectory && !archive)
+          guard.replaceAfterSave(target, "client");
+        else if (guard) guard.replaceAfterSave(target);
         else window.location.replace(target);
       }
       return true;
@@ -395,7 +417,7 @@ export function ContactEditor({
         <h1>{contact ? l.edit : l.new}</h1>
       </header>
       <form
-        aria-busy={busy}
+        aria-busy={!hydrated || busy}
         className="contact-editor"
         ref={form}
         onChange={dirty}
@@ -404,7 +426,7 @@ export function ContactEditor({
           void submit(false, true);
         }}
       >
-        <fieldset disabled={busy}>
+        <fieldset disabled={!hydrated || busy}>
           <legend className="screen-reader-only">
             {contact ? l.edit : l.new}
           </legend>
@@ -652,7 +674,9 @@ export function ContactEditor({
           <button className="button button--primary" type="submit">
             {busy ? l.saving : l.save}
           </button>{" "}
-          <a href={back}>{l.cancel}</a>
+          <ContactNavigationLink href={back} keepDirectory={keepDirectory}>
+            {l.cancel}
+          </ContactNavigationLink>
           {contact && (
             <NextIntlClientProvider locale={locale} messages={{}}>
               <ConfirmationDialog

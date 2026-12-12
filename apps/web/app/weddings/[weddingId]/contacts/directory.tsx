@@ -1,6 +1,12 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { suggestedContactTypes, type ContactView } from "@vowora/contracts";
 import type { AppLocale } from "../../../../i18n/messages";
 import {
@@ -28,29 +34,37 @@ type DirectoryReturn = {
   filters: Filters;
   cursor: string;
   typeText: string;
+  scrollY: number;
 };
 let directoryReturn: DirectoryReturn | undefined;
 
-export function DirectoryBackLink({
-  weddingId,
-  locale,
-  scope,
-  contactId,
+export function hasContactDirectoryContext(scope?: string, contactId?: string) {
+  return (
+    !!directoryReturn &&
+    directoryReturn.scope === scope &&
+    directoryReturn.contactId === contactId
+  );
+}
+
+export function ContactNavigationLink({
+  keepDirectory,
+  href,
+  className,
+  children,
 }: {
-  weddingId: string;
-  locale: AppLocale;
-  scope: string;
-  contactId: string;
+  keepDirectory: boolean;
+  href: string;
+  className?: string;
+  children: string;
 }) {
-  const href = contactPath(weddingId, locale);
-  const label = contactMessages[locale].back;
-  return directoryReturn?.scope === scope &&
-    directoryReturn.contactId === contactId ? (
-    <Link prefetch={false} href={href}>
-      {label}
+  return keepDirectory ? (
+    <Link prefetch={false} href={href} className={className}>
+      {children}
     </Link>
   ) : (
-    <a href={href}>{label}</a>
+    <a href={href} className={className}>
+      {children}
+    </a>
   );
 }
 
@@ -71,6 +85,13 @@ export function ContactDirectory({
       ? directoryReturn
       : undefined,
   );
+  const scrollToRestore = useRef(returnContext?.scrollY);
+  const restoreScroll = useCallback(() => {
+    if (scrollToRestore.current !== undefined) {
+      window.scrollTo(0, scrollToRestore.current);
+      scrollToRestore.current = undefined;
+    }
+  }, []);
   const [initialCursor, setInitialCursor] = useState(
     returnContext?.cursor ?? "",
   );
@@ -159,12 +180,14 @@ export function ContactDirectory({
         locale={locale}
         filters={filters}
         initialCursor={initialCursor}
+        onResultsReady={restoreScroll}
         onOpenRecord={(cursor, contactId) => {
           directoryReturn = {
             scope: directoryScope,
             contactId,
             filters,
             cursor,
+            scrollY: window.scrollY,
             typeText: filters.type ? typeLabel(filters.type, labels) : "",
           };
         }}
@@ -187,6 +210,7 @@ export function ContactResults({
   filters,
   onSourceInvalidated,
   initialCursor = "",
+  onResultsReady,
   onOpenRecord,
 }: {
   weddingId: string;
@@ -194,6 +218,7 @@ export function ContactResults({
   filters: Filters;
   onSourceInvalidated?: () => void;
   initialCursor?: string;
+  onResultsReady?: () => void;
   onOpenRecord?: (cursor: string, contactId: string) => void;
 }) {
   const [query, setQuery] = useState({ cursor: initialCursor, attempt: 0 });
@@ -209,6 +234,7 @@ export function ContactResults({
       locale={locale}
       filters={filters}
       onOpenRecord={onOpenRecord}
+      onResultsReady={onResultsReady}
       onSourceInvalidated={onSourceInvalidated}
       cursor={query.cursor}
       navigate={navigate}
@@ -221,6 +247,7 @@ function ResultPage({
   locale,
   filters,
   onSourceInvalidated,
+  onResultsReady,
   onOpenRecord,
   cursor,
   navigate,
@@ -229,6 +256,7 @@ function ResultPage({
   locale: AppLocale;
   filters: Filters;
   onSourceInvalidated?: () => void;
+  onResultsReady?: () => void;
   onOpenRecord?: (cursor: string, contactId: string) => void;
   cursor: string;
   navigate: (cursor: string) => void;
@@ -292,6 +320,9 @@ function ResultPage({
     navigate,
     onSourceInvalidated,
   ]);
+  useLayoutEffect(() => {
+    if (result && typeof result !== "string") onResultsReady?.();
+  }, [result, onResultsReady]);
   if (!result) return <p role="status">{labels.loading}</p>;
   if (typeof result === "string")
     return (

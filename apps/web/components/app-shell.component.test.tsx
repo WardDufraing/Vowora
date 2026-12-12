@@ -362,7 +362,9 @@ describe("responsive application shell", () => {
         { name: "Discard" },
       ),
     );
-    await new Promise((resolve) => window.setTimeout(resolve, 0));
+    expect(push).not.toHaveBeenCalled();
+    // Complete the mocked history.back() traversal that removes the dirty guard.
+    window.dispatchEvent(new PopStateEvent("popstate"));
     expect(push).toHaveBeenCalledWith(exactRecord);
     back.mockRestore();
   });

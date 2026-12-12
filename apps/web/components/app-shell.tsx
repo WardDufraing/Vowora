@@ -72,7 +72,7 @@ interface WorkspaceNavigationGuard {
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
-  readonly replaceAfterSave: (href: string) => void;
+  readonly replaceAfterSave: (href: string, navigation?: "client") => void;
 }
 
 const NavigationGuardContext = createContext<WorkspaceNavigationGuard | null>(
@@ -328,7 +328,7 @@ export function AppShell({
   readonly model: WeddingShellNavigation;
   readonly children: React.ReactNode;
 }) {
-  const router = useRouter();
+  const { push, replace } = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<
@@ -365,19 +365,28 @@ export function AppShell({
     },
     [],
   );
-  const replaceAfterSave = useCallback((href: string) => {
+  const afterGuardEntry = useCallback((navigate: () => void) => {
     setDirty(false);
-    const openSaved = () => window.location.replace(href);
     if (!historyGuardRef.current) {
-      window.setTimeout(openSaved, 0);
+      window.setTimeout(navigate, 0);
       return;
     }
     // Remove the guard's synthetic history entry before fetching the updated record.
     historyGuardRef.current = false;
     bypassHistoryRef.current = true;
-    window.addEventListener("popstate", openSaved, { once: true });
+    window.addEventListener("popstate", navigate, { once: true });
     window.history.back();
   }, []);
+  const replaceAfterSave = useCallback<
+    WorkspaceNavigationGuard["replaceAfterSave"]
+  >(
+    (href, navigation) =>
+      afterGuardEntry(() => {
+        if (navigation === "client") replace(href);
+        else window.location.replace(href);
+      }),
+    [afterGuardEntry, replace],
+  );
   const guard = useMemo(
     () => ({ register, setDirty, replaceAfterSave }),
     [register, replaceAfterSave],
@@ -469,15 +478,10 @@ export function AppShell({
         historyGuardRef.current = false;
         window.history.go(-2);
       } else {
-        if (historyGuardRef.current) {
-          bypassHistoryRef.current = true;
-          window.history.back();
-        }
-        historyGuardRef.current = false;
-        window.setTimeout(() => router.push(pending.href), 0);
+        afterGuardEntry(() => push(pending.href));
       }
     },
-    [router],
+    [afterGuardEntry, push],
   );
   const saveAndProceed = useCallback(async () => {
     if (!pendingNavigation || !saveRef.current) return;

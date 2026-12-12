@@ -499,6 +499,19 @@ test("workspace contact screens enforce current record access on navigation, sea
         await expect(
           helperPage.getByRole("heading", { name: historyName }),
         ).toBeVisible();
+        // Chrome may evict a real document. Independently drive both persisted
+        // lifecycle handlers on an authorized document and observe the denial.
+        const cached = await helper.newPage();
+        await cached.goto(historyDetail);
+        await expect(
+          cached.getByRole("heading", { name: historyName }),
+        ).toBeVisible();
+        await cached.evaluate(() =>
+          dispatchEvent(
+            new PageTransitionEvent("pagehide", { persisted: true }),
+          ),
+        );
+        await expect(cached.locator("html")).toBeHidden();
         await helperPage.goto("/robots.txt");
         expect(
           (
@@ -512,6 +525,22 @@ test("workspace contact screens enforce current record access on navigation, sea
             })
           ).status(),
         ).toBe(200);
+        const restoredDocument = cached.waitForResponse(
+          (response) =>
+            response.request().resourceType() === "document" &&
+            new URL(response.url()).pathname === historyDetail,
+        );
+        await cached.evaluate(() =>
+          dispatchEvent(
+            new PageTransitionEvent("pageshow", { persisted: true }),
+          ),
+        );
+        expect(await (await restoredDocument).text()).not.toContain(
+          historyNotes,
+        );
+        await expect(cached.getByRole("main").getByRole("alert")).toBeVisible();
+        expect(await cached.content()).not.toContain(historyName);
+        await cached.close();
         const crossDocument = await traverse("back", historyDetail);
         await expect(
           helperPage.getByRole("main").getByRole("alert"),
@@ -579,11 +608,114 @@ test("workspace contact screens enforce current record access on navigation, sea
         await expect(helperPage.getByRole("searchbox")).toHaveValue("");
         await expect(helperPage.getByLabel("Filter by type")).toHaveValue("");
 
+        // The helper tab now uses the owner's session and can edit this record.
+        await helperPage.getByRole("searchbox").fill("Candidate");
+        await helperPage.getByLabel("Filter by type").fill("Vendor");
+        await helperPage
+          .getByRole("button", { name: "Search", exact: true })
+          .click();
+        await helperPage.getByRole("button", { name: "Next page" }).click();
+        await helperPage.setViewportSize({ width: 390, height: 390 });
+        let currentName = renamed;
+        for (const action of ["cancel", "save"]) {
+          const selected = helperPage.getByRole("link", { name: currentName });
+          await selected.scrollIntoViewIfNeeded();
+          const scrollY = await helperPage.evaluate(() => window.scrollY);
+          expect(scrollY).toBeGreaterThan(0);
+          await selected.click();
+          await helperPage.getByRole("link", { name: "Edit contact" }).click();
+          const nameInput = helperPage.getByRole("textbox", {
+            name: "Name",
+            exact: true,
+          });
+          await expect(nameInput).toHaveValue(currentName);
+          if (action === "cancel") {
+            await nameInput.fill("Discard this change");
+            await helperPage.getByRole("link", { name: "Cancel" }).click();
+            const guard = helperPage.getByRole("dialog", {
+              name: "Unsaved changes",
+            });
+            await guard.getByRole("button", { name: "Stay" }).click();
+            await expect(nameInput).toHaveValue("Discard this change");
+            await helperPage.getByRole("link", { name: "Cancel" }).click();
+            await guard.getByRole("button", { name: "Discard" }).click();
+          } else {
+            currentName = "Candidate saved " + randomUUID();
+            await nameInput.fill(currentName);
+            await helperPage
+              .getByRole("button", { name: "Save contact" })
+              .click();
+          }
+          await expect(
+            helperPage.getByRole("heading", { name: currentName }),
+          ).toBeVisible();
+          const refreshed = helperPage.waitForResponse(
+            (response) =>
+              response.url().endsWith("/contacts/search") &&
+              response.request().postDataJSON().cursor,
+          );
+          await helperPage.getByRole("link", { name: "All contacts" }).click();
+          expect((await refreshed).status()).toBe(200);
+          await expect(helperPage.getByRole("searchbox")).toHaveValue(
+            "Candidate",
+          );
+          await expect(helperPage.getByLabel("Filter by type")).toHaveValue(
+            "Vendor",
+          );
+          await expect(
+            helperPage.getByRole("link", { name: currentName }),
+          ).toBeVisible();
+          await expect(
+            helperPage.getByRole("button", { name: "First page" }),
+          ).toBeVisible();
+          await expect
+            .poll(() => helperPage.evaluate(() => window.scrollY))
+            .toBe(scrollY);
+          expect(helperPage.url()).not.toContain("Candidate");
+          const stored = await helperPage.evaluate(() =>
+            JSON.stringify([localStorage, sessionStorage, history.state]),
+          );
+          expect(stored).not.toContain("Candidate");
+          expect(stored).not.toContain(sourceNotes);
+        }
+        // Switching sessions inside Edit discards the original directory context.
+        await helperPage.getByRole("link", { name: currentName }).click();
+        await helperPage.getByRole("link", { name: "Edit contact" }).click();
+        await expect(helperPage.getByLabel("Notes")).toBeEnabled();
+        await helper.addCookies(helperCookies);
+        await helperPage.getByRole("link", { name: "Cancel" }).click();
+        await helperPage.getByRole("link", { name: "All contacts" }).click();
+        await expect(helperPage.getByRole("searchbox")).toHaveValue("");
+        await expect(helperPage.getByLabel("Filter by type")).toHaveValue("");
+
         // A selected person's eligibility can change while the owner edits.
         // This is a validation failure for the choice, not a loss of source Edit.
-        await page.goto(path + "/" + sourceId + "/edit");
+        // Hold scripts so a pre-hydration select-all cannot be collapsed by
+        // React halfway through replacing the server-rendered Notes value.
+        let releaseScripts!: () => void;
+        const held = new Promise<void>((resolve) => {
+          releaseScripts = resolve;
+        });
+        const chunks = /\/_next\/static\/.*\.js(?:\?|$)/;
+        await page.route(chunks, async (route) => {
+          await held;
+          await route.continue();
+        });
+        await page.goto(path + "/" + sourceId + "/edit", {
+          waitUntil: "commit",
+        });
+        const noteInput = page.getByLabel("Notes");
+        try {
+          await expect(noteInput).toHaveValue(sourceNotes);
+          await expect(noteInput).toBeDisabled();
+        } finally {
+          releaseScripts();
+        }
+        await expect(noteInput).toBeEnabled();
+        await page.unroute(chunks);
         const draftNotes = "Draft retained " + randomUUID();
-        await page.getByLabel("Notes").fill(draftNotes);
+        await noteInput.fill(draftNotes);
+        await expect(noteInput).toHaveValue(draftNotes);
         await page.getByLabel("Fixture editor").check();
         await client.query(
           "update wedding_memberships set status='revoked', permission_scope_version=permission_scope_version+1 where id=$1",
@@ -596,6 +728,7 @@ test("workspace contact screens enforce current record access on navigation, sea
         );
         await page.getByRole("button", { name: "Save contact" }).click();
         const validation = await rejected;
+        expect(validation.request().postDataJSON().notes).toBe(draftNotes);
         expect(validation.status()).toBe(400);
         expect((await validation.json()).code).toBe(
           "CONTACT_APPOINTMENT_INVALID",

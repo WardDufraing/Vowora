@@ -174,6 +174,7 @@ async function ContactContent({
     return contact.editable ? (
       <ContactEditor
         key={contact.id}
+        directoryScope={directoryScope}
         canDefineTypes={canDefineTypes}
         weddingId={weddingId}
         contact={contact}
