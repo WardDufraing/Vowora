@@ -1,7 +1,6 @@
 import { createHmac, randomUUID } from "node:crypto";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { setTimeout as delay } from "node:timers/promises";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import {
@@ -23,7 +22,7 @@ test("workspace contact screens enforce current record access on navigation, sea
   browser,
 }) => {
   test.skip(
-    !process.env.DATABASE_MIGRATION_URL,
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
     "Requires disposable local PostgreSQL with password authentication",
   );
   test.setTimeout(120_000);
