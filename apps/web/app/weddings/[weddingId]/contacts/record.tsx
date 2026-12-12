@@ -92,7 +92,7 @@ export function ContactDetail({ weddingId, locale, contact }: Props) {
           weddingId={weddingId}
           locale={locale}
           filters={{ duplicateOf: contact.id }}
-          onAccessDenied={denySource}
+          onSourceInvalidated={denySource}
         />
       )}
     </>
@@ -169,6 +169,17 @@ export function ContactEditor({
     );
     dirty();
   }
+  function recheckEditorAccess() {
+    setDenied(true);
+    const target = contactPath(
+      weddingId,
+      locale,
+      contact ? contact.id + "/edit" : "new",
+    );
+    if (guard) guard.replaceAfterSave(target);
+    else window.location.replace(target);
+  }
+
   async function submit(archive: boolean, navigate: boolean) {
     if (
       lock.current ||
@@ -232,8 +243,7 @@ export function ContactEditor({
         body: JSON.stringify(body),
       });
       if (response.status === 401 || response.status === 403) {
-        setDenied(true);
-        guard?.setDirty(false);
+        recheckEditorAccess();
         return false;
       }
       if (!response.ok) {
@@ -294,8 +304,7 @@ export function ContactEditor({
           },
         );
         if (response.status === 401 || response.status === 403) {
-          setDenied(true);
-          guard?.setDirty(false);
+          recheckEditorAccess();
           return;
         }
         if (!response.ok) throw new Error();
@@ -337,15 +346,13 @@ export function ContactEditor({
         { cache: "no-store" },
       );
       if (response.status === 401 || response.status === 403) {
-        setDenied(true);
-        guard?.setDirty(false);
+        recheckEditorAccess();
         return;
       }
       if (!response.ok) throw new Error();
       const { data } = (await response.json()) as { data: ContactView };
       if (!data.isOwner || !data.editable) {
-        setDenied(true);
-        guard?.setDirty(false);
+        recheckEditorAccess();
         return;
       }
       if (data.version !== contact?.version) {

@@ -127,12 +127,12 @@ export function ContactResults({
   weddingId,
   locale,
   filters,
-  onAccessDenied,
+  onSourceInvalidated,
 }: {
   weddingId: string;
   locale: AppLocale;
   filters: Filters;
-  onAccessDenied?: () => void;
+  onSourceInvalidated?: () => void;
 }) {
   const [query, setQuery] = useState({ cursor: "", attempt: 0 });
   return (
@@ -141,7 +141,7 @@ export function ContactResults({
       weddingId={weddingId}
       locale={locale}
       filters={filters}
-      onAccessDenied={onAccessDenied}
+      onSourceInvalidated={onSourceInvalidated}
       cursor={query.cursor}
       navigate={(cursor) => setQuery({ cursor, attempt: query.attempt + 1 })}
     />
@@ -152,14 +152,14 @@ function ResultPage({
   weddingId,
   locale,
   filters,
-  onAccessDenied,
+  onSourceInvalidated,
   cursor,
   navigate,
 }: {
   weddingId: string;
   locale: AppLocale;
   filters: Filters;
-  onAccessDenied?: () => void;
+  onSourceInvalidated?: () => void;
   cursor: string;
   navigate: (cursor: string) => void;
 }) {
@@ -187,8 +187,14 @@ function ResultPage({
       );
       if (request.signal.aborted) return;
       if (!response.ok) {
-        if (response.status === 401 || response.status === 403)
-          onAccessDenied?.();
+        // The cursor embeds the membership scope. If it changed, the search
+        // rejects the cursor before checking whether its source is still visible.
+        if (
+          response.status === 401 ||
+          response.status === 403 ||
+          (cursor && response.status === 400)
+        )
+          onSourceInvalidated?.();
         setResult(
           response.status === 401 || response.status === 403
             ? "denied"
@@ -203,7 +209,7 @@ function ResultPage({
       if (!request.signal.aborted) setResult("failed");
     });
     return () => request.abort();
-  }, [weddingId, search, type, duplicateOf, cursor, onAccessDenied]);
+  }, [weddingId, search, type, duplicateOf, cursor, onSourceInvalidated]);
   if (!result) return <p role="status">{labels.loading}</p>;
   if (typeof result === "string")
     return (

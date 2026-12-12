@@ -4,6 +4,15 @@ import type { ContactView } from "@vowora/contracts";
 import { ContactDirectory } from "./directory";
 import { ContactEditor } from "./record";
 
+const guard = vi.hoisted(() => ({
+  register: () => () => {},
+  setDirty: vi.fn(),
+  replaceAfterSave: vi.fn(),
+}));
+vi.mock("../../../../components/app-shell", () => ({
+  useWorkspaceNavigationGuard: () => guard,
+}));
+
 const weddingId = "019a1f5e-70a0-7000-8000-000000000002";
 const contact: ContactView = {
   id: "019a1f5e-70a0-7000-8000-000000000003",
@@ -114,6 +123,9 @@ it("retains a delegated editor's source fields on conflict, omits sharing change
     ),
   );
   expect(screen.queryByDisplayValue(contact.name)).toBeNull();
+  expect(guard.replaceAfterSave).toHaveBeenCalledWith(
+    `/weddings/${weddingId}/contacts/${contact.id}/edit`,
+  );
 });
 
 it("lets a delegated editor reuse a visible custom label and keeps an unrelated draft when a label is unavailable", async () => {

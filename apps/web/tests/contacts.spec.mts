@@ -42,6 +42,7 @@ test("workspace contact screens enforce current record access on navigation, sea
         "helper",
         "coordinator",
         "foreign",
+        "editor",
       ].map((role) => ({
         role,
         id: createUuidV7(),
@@ -83,7 +84,20 @@ test("workspace contact screens enforce current record access on navigation, sea
           actorId: identity.id,
           role: ["owner", "foreign"].includes(identity.role)
             ? "partner"
-            : identity.role,
+            : identity.role === "editor"
+              ? "helper"
+              : identity.role,
+          permissionOverrides:
+            identity.role === "editor"
+              ? [
+                  {
+                    area: "contacts",
+                    action: "edit",
+                    effect: "allow",
+                    scope: "explicitly_shared",
+                  },
+                ]
+              : [],
         });
       }
       const target = new URL(config.connectionString);
@@ -150,7 +164,7 @@ test("workspace contact screens enforce current record access on navigation, sea
             );
           })
           .toBe(true);
-        const [owner, partner, helper, coordinator, foreign] = contexts;
+        const [owner, partner, helper, coordinator, foreign, editor] = contexts;
         const path = `/weddings/${weddingId}/contacts`,
           api = `/api/v1/weddings/${weddingId}/contacts`;
         const page = await owner.newPage();
@@ -202,6 +216,7 @@ test("workspace contact screens enforce current record access on navigation, sea
         await assertHidden();
         await page.getByRole("link", { name: "Edit contact" }).click();
         await page.getByLabel("Fixture helper").check();
+        await page.getByLabel("Fixture editor").check();
         await page.getByRole("button", { name: "Save contact" }).click();
         await expect(page.getByRole("heading", { name })).toBeVisible();
         await helperPage.goto(path + "/" + id);
@@ -213,10 +228,28 @@ test("workspace contact screens enforce current record access on navigation, sea
         await other.goto(path + "/" + id + "/edit");
         await expect(other.getByLabel("Visibility")).toHaveCount(0);
         await expect(other.getByLabel("Notes")).toHaveValue(notes);
+        const editPage = await editor.newPage();
+        await editPage.goto(path + "/" + id + "/edit");
+        const unsaved = "Unsaved private note " + randomUUID();
+        await editPage.getByLabel("Notes").fill(unsaved);
         await page.getByRole("link", { name: "Edit contact" }).click();
         await page.getByLabel("Fixture helper").uncheck();
+        await page.getByLabel("Fixture editor").uncheck();
         await page.getByRole("button", { name: "Save contact" }).click();
         await expect(page.getByRole("heading", { name })).toBeVisible();
+        const editorReload = editPage.waitForEvent("response", {
+          predicate: (r) =>
+            r.request().isNavigationRequest() && r.url().includes(id + "/edit"),
+        });
+        await editPage.getByRole("button", { name: "Save contact" }).click();
+        const refreshedEditor = await editorReload;
+        const editorDocument = await refreshedEditor.text();
+        await expect(editPage.getByLabel("Notes")).toHaveCount(0);
+        for (const value of [name, notes, unsaved]) {
+          expect(editorDocument).not.toContain(value);
+          expect(await editPage.content()).not.toContain(value);
+        }
+
         await helperPage
           .getByRole("button", { name: "Possible duplicates" })
           .click();
@@ -275,6 +308,91 @@ test("workspace contact screens enforce current record access on navigation, sea
           "Er zijn nog geen contacten om te tonen.",
         );
         expect((await owner.request.get(api + "/" + id)).status()).toBe(403);
+        // The cursor is invalidated before the database checks the private
+        // duplicate source. The new document must independently authorize it.
+        const marker = "Cursor source " + randomUUID();
+        const sourceNotes = "Private cursor notes " + randomUUID();
+        const fields = {
+          name: marker,
+          notes: sourceNotes,
+          role: null,
+          company: null,
+          address: null,
+          types: [],
+          visibility: "private",
+          methods: [
+            {
+              kind: "email",
+              label: "Work",
+              value: "matches@contacts.example.test",
+              preferred: true,
+            },
+          ],
+          appointedMembershipIds: [identities[2].membershipId],
+        };
+        const make = async (input: typeof fields) => {
+          const response = await owner.request.post(api, {
+            headers: { origin: base },
+            data: { ...input, requestId: randomUUID() },
+          });
+          expect(response.status()).toBe(201);
+          return (await response.json()).data.id as string;
+        };
+        const sourceId = await make(fields);
+        for (let index = 0; index < 31; index++)
+          await make({
+            ...fields,
+            name: "Candidate " + index,
+            notes: "Duplicate candidate",
+          });
+        await helperPage.goto(path + "/" + sourceId);
+        for (const revoke of [false, true]) {
+          await helperPage
+            .getByRole("button", { name: "Possible duplicates" })
+            .click();
+          const next = helperPage.getByRole("button", { name: "Next page" });
+          await expect(next).toBeVisible();
+          if (revoke) {
+            const response = await owner.request.put(api + "/" + sourceId, {
+              headers: { origin: base },
+              data: {
+                ...fields,
+                appointedMembershipIds: [],
+                expectedVersion: 1,
+              },
+            });
+            expect(response.status()).toBe(200);
+          }
+          await client.query(
+            "update wedding_memberships set permission_scope_version=permission_scope_version+1 where id=$1",
+            [identities[2].membershipId],
+          );
+          const stale = helperPage.waitForResponse((r) =>
+            r.url().endsWith("/contacts/search"),
+          );
+          const navigation = helperPage.waitForEvent("response", {
+            predicate: (r) =>
+              r.request().isNavigationRequest() && r.url().includes(sourceId),
+          });
+          await next.click();
+          expect((await stale).status()).toBe(400);
+          const freshPage = await navigation;
+          if (revoke) {
+            expect(await freshPage.text()).not.toContain(sourceNotes);
+            await expect(
+              helperPage.getByRole("main").getByRole("alert"),
+            ).toBeVisible();
+            expect(await helperPage.content()).not.toContain(marker);
+            expect(await helperPage.content()).not.toContain(sourceNotes);
+          } else {
+            await expect(
+              helperPage.getByRole("heading", { name: marker }),
+            ).toBeVisible();
+            await expect(
+              helperPage.getByRole("button", { name: "Next page" }),
+            ).toHaveCount(0);
+          }
+        }
       } catch (error) {
         // Only synthetic fixture data and the local test server run here.
         console.error(log);
