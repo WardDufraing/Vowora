@@ -12,11 +12,21 @@ import { contactMessages } from "../../../../lib/contact-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 import type { AppLocale } from "../../../../i18n/messages";
 import { useWorkspaceNavigationGuard } from "../../../../components/app-shell";
-import { ContactResults, contactPath, typeLabel } from "./directory";
+import {
+  DirectoryBackLink,
+  ContactResults,
+  contactPath,
+  typeLabel,
+} from "./directory";
 
 type Props = { weddingId: string; locale: AppLocale; contact: ContactView };
 
-export function ContactDetail({ weddingId, locale, contact }: Props) {
+export function ContactDetail({
+  weddingId,
+  locale,
+  contact,
+  directoryScope,
+}: Props & { directoryScope: string }) {
   const l = contactMessages[locale];
   const [sourceDenied, setSourceDenied] = useState(false);
   const denySource = useCallback(() => {
@@ -29,7 +39,12 @@ export function ContactDetail({ weddingId, locale, contact }: Props) {
   if (sourceDenied) return <p role="alert">{l.denied}</p>;
   return (
     <>
-      <a href={contactPath(weddingId, locale)}>{l.back}</a>
+      <DirectoryBackLink
+        weddingId={weddingId}
+        locale={locale}
+        scope={directoryScope}
+        contactId={contact.id}
+      />
       <header>
         <h1>{contact.name}</h1>
         {contact.editable && (
@@ -133,7 +148,7 @@ export function ContactEditor({
   );
   const [newType, setNewType] = useState("");
   const [error, setError] = useState<
-    "conflict" | "invalid" | "saveError" | null
+    "conflict" | "invalid" | "invalidAppointment" | "saveError" | null
   >(null);
   const [typeMissing, setTypeMissing] = useState(false);
   const [denied, setDenied] = useState(false);
@@ -247,13 +262,14 @@ export function ContactEditor({
         return false;
       }
       if (!response.ok) {
-        setError(
-          response.status === 409
-            ? "conflict"
-            : response.status === 400
-              ? "invalid"
-              : "saveError",
-        );
+        if (response.status === 400) {
+          const problem = await response.json().catch(() => null);
+          setError(
+            problem?.code === "CONTACT_APPOINTMENT_INVALID"
+              ? "invalidAppointment"
+              : "invalid",
+          );
+        } else setError(response.status === 409 ? "conflict" : "saveError");
         return false;
       }
       const { data: record } = (await response.json()) as { data: ContactView };

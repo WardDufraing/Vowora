@@ -318,7 +318,7 @@ test("workspace contact screens enforce current record access on navigation, sea
           role: null,
           company: null,
           address: null,
-          types: [],
+          types: ["vendor"],
           visibility: "private",
           methods: [
             {
@@ -393,6 +393,103 @@ test("workspace contact screens enforce current record access on navigation, sea
             ).toHaveCount(0);
           }
         }
+
+        await helperPage.goto(path);
+        await helperPage.getByRole("searchbox").fill("Candidate");
+        await helperPage.getByLabel("Filter by type").fill("Vendor");
+        await helperPage
+          .getByRole("button", { name: "Search", exact: true })
+          .click();
+        await helperPage.getByRole("button", { name: "Next page" }).click();
+        const last = helperPage.getByRole("link", {
+          name: "Candidate 30",
+          exact: true,
+        });
+        await expect(last).toBeVisible();
+        const lastId = (await last.getAttribute("href"))!.split("/").pop()!;
+        await last.click();
+        await expect(
+          helperPage.getByRole("heading", { name: "Candidate 30" }),
+        ).toBeVisible();
+        const renamed = "Candidate updated " + randomUUID();
+        expect(
+          (
+            await owner.request.put(api + "/" + lastId, {
+              headers: { origin: base },
+              data: { ...fields, name: renamed, expectedVersion: 1 },
+            })
+          ).status(),
+        ).toBe(200);
+        const returned = helperPage.waitForResponse(
+          (r) =>
+            r.url().endsWith("/contacts/search") &&
+            r.request().postDataJSON().cursor,
+        );
+        await helperPage.getByRole("link", { name: "All contacts" }).click();
+        expect((await returned).status()).toBe(200);
+        await expect(helperPage.getByRole("searchbox")).toHaveValue(
+          "Candidate",
+        );
+        await expect(helperPage.getByLabel("Filter by type")).toHaveValue(
+          "Vendor",
+        );
+        await expect(
+          helperPage.getByRole("link", { name: renamed }),
+        ).toBeVisible();
+        await expect(
+          helperPage.getByRole("link", { name: "Candidate 30", exact: true }),
+        ).toHaveCount(0);
+        await expect(
+          helperPage.getByRole("button", { name: "First page" }),
+        ).toBeVisible();
+        expect(helperPage.url()).not.toContain("Candidate");
+        // Changing the active signed-in session in the same tab cannot reuse
+        // another member's criteria, even within the same wedding.
+        await helperPage.getByRole("link", { name: renamed }).click();
+        await expect(
+          helperPage.getByRole("heading", { name: renamed }),
+        ).toBeVisible();
+        await helper.addCookies(await owner.cookies());
+        await helperPage.getByRole("link", { name: "All contacts" }).click();
+        await expect(helperPage.getByRole("searchbox")).toHaveValue("");
+        await expect(helperPage.getByLabel("Filter by type")).toHaveValue("");
+
+        // A selected person's eligibility can change while the owner edits.
+        // This is a validation failure for the choice, not a loss of source Edit.
+        await page.goto(path + "/" + sourceId + "/edit");
+        const draftNotes = "Draft retained " + randomUUID();
+        await page.getByLabel("Notes").fill(draftNotes);
+        await page.getByLabel("Fixture editor").check();
+        await client.query(
+          "update wedding_memberships set status='revoked', permission_scope_version=permission_scope_version+1 where id=$1",
+          [identities[5].membershipId],
+        );
+        const rejected = page.waitForResponse(
+          (r) =>
+            r.url().endsWith("/contacts/" + sourceId) &&
+            r.request().method() === "PUT",
+        );
+        await page.getByRole("button", { name: "Save contact" }).click();
+        const validation = await rejected;
+        expect(validation.status()).toBe(400);
+        expect((await validation.json()).code).toBe(
+          "CONTACT_APPOINTMENT_INVALID",
+        );
+        await expect(page.getByRole("main").getByRole("alert")).toContainText(
+          "A selected person can no longer be appointed",
+        );
+        await expect(page.getByLabel("Notes")).toHaveValue(draftNotes);
+        await page.getByLabel("Fixture editor").uncheck();
+        await page.getByRole("button", { name: "Save contact" }).click();
+        await expect(page.getByRole("heading", { name: marker })).toBeVisible();
+        const saved = await (
+          await owner.request.get(api + "/" + sourceId)
+        ).json();
+        expect(saved.data).toMatchObject({
+          notes: draftNotes,
+          appointedMembershipIds: [],
+          version: 3,
+        });
       } catch (error) {
         // Only synthetic fixture data and the local test server run here.
         console.error(log);

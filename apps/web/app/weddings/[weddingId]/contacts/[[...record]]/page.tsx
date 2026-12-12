@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Suspense } from "react";
 import { z } from "zod";
 import { headers } from "next/headers";
@@ -54,6 +55,9 @@ export default async function ContactsPage({
   });
   if (!session) redirect(`/sign-in?next=${encodeURIComponent(path)}`);
   const actorId = session.user.id;
+  const directoryScope = createHash("sha256")
+    .update(JSON.stringify([session.session.id, actorId, weddingId, locale]))
+    .digest("base64url");
   const labels = contactMessages[locale];
   let navigation, canCreate, canDefineTypes;
   try {
@@ -96,6 +100,7 @@ export default async function ContactsPage({
             )
           ) : contactId?.data ? (
             <ContactContent
+              directoryScope={directoryScope}
               weddingId={weddingId}
               actorId={actorId}
               contactId={contactId.data}
@@ -106,8 +111,10 @@ export default async function ContactsPage({
             />
           ) : (
             <ContactDirectory
+              key={directoryScope}
               weddingId={weddingId}
               locale={locale}
+              directoryScope={directoryScope}
               canCreate={canCreate}
             />
           )}
@@ -118,6 +125,7 @@ export default async function ContactsPage({
 }
 
 async function ContactContent({
+  directoryScope,
   weddingId,
   actorId,
   contactId,
@@ -126,6 +134,7 @@ async function ContactContent({
   canDefineTypes,
   path,
 }: {
+  directoryScope: string;
   weddingId: string;
   actorId: string;
   contactId: string;
@@ -174,6 +183,11 @@ async function ContactContent({
       <p role="alert">{labels.denied}</p>
     );
   return (
-    <ContactDetail weddingId={weddingId} contact={contact} locale={locale} />
+    <ContactDetail
+      directoryScope={directoryScope}
+      weddingId={weddingId}
+      contact={contact}
+      locale={locale}
+    />
   );
 }

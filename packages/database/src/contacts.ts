@@ -44,7 +44,10 @@ import type { AuthorizedTenantTransaction } from "./tenant.js";
 import { emitPlanningEvent } from "./planning-events.js";
 
 export class ContactError extends Error {
-  constructor(readonly reason: "unavailable" | "conflict" | "invalid") {
+  constructor(
+    readonly reason:
+      "unavailable" | "conflict" | "invalid" | "invalid_appointment",
+  ) {
     super("The contact operation could not be completed");
   }
 }
@@ -472,7 +475,7 @@ async function updateAppointments<HKT extends PgQueryResultHKT>(
       !oldIds.has(id) &&
       (!member || !permits(member, "view", "explicitly_shared"))
     )
-      throw new ContactError("unavailable");
+      throw new ContactError("invalid_appointment");
     if (!member) continue;
     const before = appointmentAccess(
       member,

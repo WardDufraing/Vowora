@@ -211,6 +211,12 @@ export async function contactRequest(
       ),
     );
   } catch (error) {
+    if (error instanceof ContactError && error.reason === "invalid_appointment")
+      return problem(
+        400,
+        "CONTACT_APPOINTMENT_INVALID",
+        "A selected person cannot be appointed. Review the selection and try again.",
+      );
     if (
       error instanceof z.ZodError ||
       error instanceof PlanningCursorError ||

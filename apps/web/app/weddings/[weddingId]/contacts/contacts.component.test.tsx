@@ -50,7 +50,12 @@ it("distinguishes loading, recovery, empty and filtered results and rechecks rep
     );
   vi.stubGlobal("fetch", fetch);
   render(
-    <ContactDirectory weddingId={weddingId} locale="nl" canCreate={false} />,
+    <ContactDirectory
+      directoryScope="synthetic-scope"
+      weddingId={weddingId}
+      locale="nl"
+      canCreate={false}
+    />,
   );
   expect(screen.getByRole("status")).toHaveTextContent("Contacten laden");
   expect(screen.queryByRole("link", { name: "Contact toevoegen" })).toBeNull();

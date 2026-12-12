@@ -2,6 +2,8 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    invalidAppointment:
+      "A selected person can no longer be appointed. Remove the selection and try again.",
     existingType: "Existing type",
     useType: "Use existing type",
     noSuchType: "No visible contact uses this type.",
@@ -70,6 +72,8 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    invalidAppointment:
+      "Een geselecteerde persoon kan niet meer worden aangewezen. Verwijder de selectie en probeer opnieuw.",
     existingType: "Bestaand type",
     useType: "Bestaand type gebruiken",
     noSuchType: "Geen zichtbaar contact heeft dit type.",
@@ -139,6 +143,8 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    invalidAppointment:
+      "Une personne sélectionnée ne peut plus être désignée. Retirez la sélection et réessayez.",
     existingType: "Type existant",
     useType: "Utiliser ce type existant",
     noSuchType: "Aucun contact visible n’utilise ce type.",
@@ -208,6 +214,8 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    invalidAppointment:
+      "Eine ausgewählte Person kann nicht mehr freigegeben werden. Entfernen Sie die Auswahl und versuchen Sie es erneut.",
     existingType: "Vorhandener Typ",
     useType: "Vorhandenen Typ verwenden",
     noSuchType: "Kein sichtbarer Kontakt verwendet diesen Typ.",

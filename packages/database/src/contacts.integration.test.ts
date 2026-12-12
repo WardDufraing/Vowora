@@ -466,12 +466,15 @@ describe("wedding contact records", () => {
                 expectedVersion: 1,
                 ...(revokeWriter
                   ? {}
-                  : { appointedMembershipIds: [member!.id] }),
+                  : {
+                      appointedMembershipIds: [member!.id],
+                      notes: "Unsaved note",
+                    }),
               },
             })
               .then(
-                () => true,
-                () => false,
+                () => undefined,
+                (error: unknown) => error,
               )
               .finally(() => {
                 done = true;
@@ -488,7 +491,14 @@ describe("wedding contact records", () => {
                 await new Promise((resolve) => setTimeout(resolve, 10));
             }
             await admin.query("COMMIT");
-            expect(await result).toBe(false);
+            const denial = await result;
+            expect(denial).toBeInstanceOf(Error);
+            if (!revokeWriter)
+              expect(denial).toMatchObject({ reason: "invalid_appointment" });
+            else
+              expect(denial).not.toMatchObject({
+                reason: "invalid_appointment",
+              });
             expect(blocked).toBe(true);
             expect(
               await readContact(db, actor.partner, weddingId, contact.id),
@@ -728,7 +738,7 @@ describe("wedding contact records", () => {
         update(owner.actorId, 1, {
           appointedMembershipIds: [foreignMember!.id],
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid_appointment" });
       expect(
         await update(appointed.actorId, 1, { company: "Changed" }),
       ).toMatchObject({ version: 2 });
@@ -788,7 +798,7 @@ describe("wedding contact records", () => {
       ).rejects.toMatchObject({ reason: "unavailable" });
       await expect(
         update(owner.actorId, 5, { appointedMembershipIds: [appointed.id] }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid_appointment" });
       expect(await db.select().from(tables.auditEvents)).toHaveLength(0);
       const notices = await db.select().from(tables.outboxEvents);
       expect(notices).toHaveLength(3);
