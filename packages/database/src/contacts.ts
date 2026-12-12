@@ -244,7 +244,7 @@ async function detail<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   member: WeddingMembership,
   row: Row,
-  editing = false,
+  optionsOffset?: number,
 ) {
   const record = view(row, member);
   if (!record.isOwner) return record;
@@ -262,7 +262,8 @@ async function detail<HKT extends PgQueryResultHKT>(
     ...record,
     appointedMembershipIds: appointed.map(({ id }) => id),
   };
-  if (!editing || !record.editable) return ownerDetail;
+  if (optionsOffset === undefined || !record.editable) return ownerDetail;
+  const pageSize = 25;
   const rows = await db
     .select({ membership: weddingMemberships, name: user.name })
     .from(weddingMemberships)
@@ -274,10 +275,12 @@ async function detail<HKT extends PgQueryResultHKT>(
         ne(weddingMemberships.actorId, member.actorId),
       ),
     )
-    .orderBy(user.name, weddingMemberships.id);
+    .orderBy(user.name, weddingMemberships.id)
+    .limit(pageSize + 1)
+    .offset(optionsOffset);
   const appointmentOptions: { id: string; name: string }[] = [];
   const state = new DatabaseWeddingAuthorizationState(db);
-  for (const { membership, name } of rows) {
+  for (const { membership, name } of rows.slice(0, pageSize)) {
     // Planner membership also depends on the current organization assignment.
     const active =
       membership.role === "planner"
@@ -301,7 +304,12 @@ async function detail<HKT extends PgQueryResultHKT>(
     )
       appointmentOptions.push({ id: membership.id, name });
   }
-  return { ...ownerDetail, appointmentOptions };
+  return {
+    ...ownerDetail,
+    appointmentOptions,
+    nextAppointmentOffset:
+      rows.length > pageSize ? optionsOffset + pageSize : null,
+  };
 }
 
 // Mutation authorization stays current until commit. Existing restriction
@@ -514,12 +522,17 @@ export async function readContact<HKT extends PgQueryResultHKT>(
   actorId: string,
   weddingId: string,
   id: string,
-  editing = false,
+  optionsOffset?: number,
 ) {
   return db.transaction(
     async (tx) => {
       const { member } = await audience(tx, actorId, weddingId);
-      return detail(tx, member, await visibleRecord(tx, member, id), editing);
+      return detail(
+        tx,
+        member,
+        await visibleRecord(tx, member, id),
+        optionsOffset,
+      );
     },
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );

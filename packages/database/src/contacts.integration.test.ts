@@ -120,6 +120,97 @@ function operation(
   );
 }
 describe("wedding contact records", () => {
+  it("only returns eligible same-wedding appointees on an editable owner read and preserves off-page appointments", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const roster = Array.from({ length: 28 }, (_, index) => ({
+        id: createUuidV7(),
+        actorId: createUuidV7(),
+        name: `Member ${String(index).padStart(2, "0")}`,
+      }));
+      await db.insert(tables.user).values(
+        roster.map(({ actorId: id, name }) => ({
+          id,
+          name,
+          email: id + "@directory.example.test",
+          emailVerified: true,
+        })),
+      );
+      await db.insert(tables.weddingMemberships).values(
+        roster.map(({ id, actorId }, index) => ({
+          id,
+          actorId,
+          weddingId,
+          role: index === 2 ? "planner" : "helper",
+          status: index === 0 ? "revoked" : "active",
+          accessExpiresAt: index === 1 ? new Date(0) : null,
+        })),
+      );
+      const appointed = roster.at(-1)!;
+      const created = await createContact(
+        db,
+        await operation(db, actor.partner, weddingId),
+        {
+          ...fields,
+          visibility: "private",
+          requestId: randomUUID(),
+          appointedMembershipIds: [appointed.id],
+        },
+      );
+      const ownerRead = (offset?: number) =>
+        readContact(db, actor.partner, weddingId, created.id, offset);
+      expect(await ownerRead()).not.toHaveProperty("appointmentOptions");
+      const first = await ownerRead(0);
+      expect(first).toMatchObject({
+        editable: true,
+        appointedMembershipIds: [appointed.id],
+        nextAppointmentOffset: 25,
+      });
+      if (!("appointmentOptions" in first))
+        throw new Error("Missing editor options");
+      for (const row of [roster[0], roster[1], roster[2], appointed])
+        expect(first.appointmentOptions).not.toContainEqual({
+          id: row.id,
+          name: row.name,
+        });
+      const second = await ownerRead(25);
+      expect(second).toMatchObject({
+        appointmentOptions: expect.arrayContaining([
+          { id: appointed.id, name: appointed.name },
+        ]),
+        nextAppointmentOffset: null,
+      });
+      const helper = await readContact(
+        db,
+        appointed.actorId,
+        weddingId,
+        created.id,
+        0,
+      );
+      expect(helper).toMatchObject({ isOwner: false, editable: false });
+      expect(helper).not.toHaveProperty("appointmentOptions");
+      expect(helper).not.toHaveProperty("appointedMembershipIds");
+      const edited = await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, created.id),
+        created.id,
+        {
+          kind: "update",
+          input: {
+            ...fields,
+            visibility: "private",
+            expectedVersion: 1,
+            notes: "Independent source edit",
+          },
+        },
+      );
+      expect(edited).toMatchObject({
+        appointedMembershipIds: [appointed.id],
+        version: 2,
+      });
+    });
+  });
   it("creates, replays, edits and archives by version, without leaking PII into events", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);

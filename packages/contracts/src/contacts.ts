@@ -79,6 +79,7 @@ export const contactViewSchema = contactFieldsSchema.extend({
   archived: z.boolean(),
   isOwner: z.boolean(),
   editable: z.boolean(),
+  nextAppointmentOffset: z.int().nonnegative().nullable().optional(),
   appointmentOptions: z
     .array(z.strictObject({ id: z.uuidv7(), name: z.string() }))
     .optional(),

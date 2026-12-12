@@ -16,6 +16,7 @@
     "apps/**/*.integration.test.ts",
     "apps/**/*.component.test.tsx",
     "apps/**/tests/**/*.spec.ts",
+    "apps/**/tests/**/*.spec.mts",
     "apps/**/playwright.config.ts",
     "apps/**/vitest.integration.config.ts",
     "packages/**/*.unit.test.ts",

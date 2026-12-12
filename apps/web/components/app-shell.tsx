@@ -71,6 +71,7 @@ interface WorkspaceNavigationGuard {
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
+  readonly replaceAfterSave: (href: string) => void;
 }
 
 const NavigationGuardContext = createContext<WorkspaceNavigationGuard | null>(
@@ -352,7 +353,27 @@ export function AppShell({
     },
     [],
   );
-  const guard = useMemo(() => ({ register, setDirty }), [register]);
+  const replaceAfterSave = useCallback(
+    (href: string) => {
+      setDirty(false);
+      if (!historyGuardRef.current) {
+        router.replace(href);
+        return;
+      }
+      // Remove the guard's synthetic history entry before changing the route.
+      historyGuardRef.current = false;
+      bypassHistoryRef.current = true;
+      window.addEventListener("popstate", () => router.replace(href), {
+        once: true,
+      });
+      window.history.back();
+    },
+    [router],
+  );
+  const guard = useMemo(
+    () => ({ register, setDirty, replaceAfterSave }),
+    [register, replaceAfterSave],
+  );
 
   useEffect(() => {
     if (dirty && !historyGuardRef.current) {

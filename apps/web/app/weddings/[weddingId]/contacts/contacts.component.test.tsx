@@ -1,0 +1,110 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { ContactView } from "@vowora/contracts";
+import { ContactDirectory } from "./directory";
+import { ContactEditor } from "./record";
+
+const weddingId = "019a1f5e-70a0-7000-8000-000000000002";
+const contact: ContactView = {
+  id: "019a1f5e-70a0-7000-8000-000000000003",
+  name: "Shared musician",
+  role: null,
+  company: null,
+  address: null,
+  notes: null,
+  emergencySelected: false,
+  methods: [],
+  types: ["vendor"],
+  visibility: "private",
+  editable: true,
+  isOwner: false,
+  version: 4,
+  archived: false,
+};
+afterEach(() => vi.unstubAllGlobals());
+
+it("distinguishes loading, recovery, empty and filtered results and rechecks repeated searches", async () => {
+  let respond!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          respond = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ data: { items: [], nextCursor: null } }),
+    )
+    .mockImplementation(() =>
+      Promise.resolve(Response.json({ data: { items: [], nextCursor: null } })),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <ContactDirectory weddingId={weddingId} locale="nl" canCreate={false} />,
+  );
+  expect(screen.getByRole("status")).toHaveTextContent("Contacten laden");
+  expect(screen.queryByRole("link", { name: "Contact toevoegen" })).toBeNull();
+  respond(new Response(null, { status: 503 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Contacten konden niet worden geladen",
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Opnieuw proberen" }));
+  expect(
+    await screen.findByText("Er zijn nog geen contacten om te tonen."),
+  ).toBeVisible();
+  fireEvent.change(screen.getByLabelText("Filteren op type"), {
+    target: { value: "Leverancier" },
+  });
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole("button", { name: "Zoeken" }));
+    await screen.findByText("Geen overeenkomende contacten.");
+    expect(JSON.parse(fetch.mock.calls.at(-1)![1].body)).toEqual({
+      type: "vendor",
+      limit: 30,
+    });
+  }
+  expect(fetch).toHaveBeenCalledTimes(4);
+  fireEvent.click(screen.getByRole("button", { name: "Filters wissen" }));
+  await screen.findByText("Er zijn nog geen contacten om te tonen.");
+});
+
+it("retains a delegated editor's source fields on conflict, omits sharing changes, and clears the form on denial", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<ContactEditor weddingId={weddingId} locale="en" contact={contact} />);
+  expect(screen.queryByLabelText("Visibility")).toBeNull();
+  fireEvent.change(screen.getByLabelText("Notes"), {
+    target: { value: "Updated music notes" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This contact changed.",
+  );
+  expect(screen.getByRole("link", { name: "Reload contact" })).toHaveAttribute(
+    "href",
+    `/weddings/${weddingId}/contacts/${contact.id}/edit`,
+  );
+  expect(JSON.parse(fetch.mock.calls[0][1].body)).toEqual({
+    name: contact.name,
+    role: null,
+    company: null,
+    address: null,
+    notes: "Updated music notes",
+    methods: [],
+    types: ["vendor"],
+    visibility: "private",
+    emergencySelected: false,
+    expectedVersion: 4,
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
+  await waitFor(() =>
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "These contacts are unavailable.",
+    ),
+  );
+  expect(screen.queryByDisplayValue(contact.name)).toBeNull();
+});

@@ -122,7 +122,14 @@ export async function contactRequest(
           actorId,
           weddingId,
           contactId!,
-          new URL(request.url).searchParams.get("editing") === "true",
+          new URL(request.url).searchParams.get("editing") === "true"
+            ? z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(2147483647)
+                .parse(new URL(request.url).searchParams.get("offset") ?? 0)
+            : undefined,
         ),
       );
     if (operation === "list" || operation === "search") {
