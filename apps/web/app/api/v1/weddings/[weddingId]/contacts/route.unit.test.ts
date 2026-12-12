@@ -179,12 +179,53 @@ describe("contact routes", () => {
     safe.mockReturnValue(false);
     expect((await patchVendor(request("PATCH", change), ctx)).status).toBe(403);
   });
+  it("requests bounded appointment options only in editor mode", async () => {
+    for (const [query, expected] of [
+      ["?offset=25", undefined],
+      ["?editing=true", 0],
+      ["?editing=true&offset=25", 25],
+    ] as const) {
+      expect(
+        (
+          await read(
+            new Request("https://app.example.test/contacts" + query),
+            context,
+          )
+        ).status,
+      ).toBe(200);
+      expect(readOne).toHaveBeenLastCalledWith(
+        {},
+        contactId,
+        weddingId,
+        contactId,
+        expected,
+      );
+    }
+    const calls = readOne.mock.calls.length;
+    expect(
+      (
+        await read(
+          new Request(
+            "https://app.example.test/contacts?editing=true&offset=-1",
+          ),
+          context,
+        )
+      ).status,
+    ).toBe(400);
+    expect(readOne).toHaveBeenCalledTimes(calls);
+  });
   it("passes the verified actor and exact wedding to detail and handles search in the POST body", async () => {
     readOne.mockResolvedValue({ id: contactId });
     expect(
       (await read(request("GET"), context)).headers.get("cache-control"),
     ).toBe("no-store");
-    expect(readOne).toHaveBeenCalledWith({}, contactId, weddingId, contactId);
+    expect(readOne).toHaveBeenCalledWith(
+      {},
+      contactId,
+      weddingId,
+      contactId,
+      undefined,
+    );
     const term = "synthetic@example.test";
     list.mockResolvedValue({ items: [], next: contactId, scope: "1" });
     const response = await search(

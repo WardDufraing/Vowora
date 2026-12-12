@@ -116,7 +116,22 @@ export async function contactRequest(
       );
     }
     if (operation === "read")
-      return respond(await readContact(db, actorId, weddingId, contactId!));
+      return respond(
+        await readContact(
+          db,
+          actorId,
+          weddingId,
+          contactId!,
+          new URL(request.url).searchParams.get("editing") === "true"
+            ? z.coerce
+                .number()
+                .int()
+                .min(0)
+                .max(2147483647)
+                .parse(new URL(request.url).searchParams.get("offset") ?? 0)
+            : undefined,
+        ),
+      );
     if (operation === "list" || operation === "search") {
       const query = contactQuerySchema.parse(
         operation === "search" ? body : {},
@@ -196,6 +211,12 @@ export async function contactRequest(
       ),
     );
   } catch (error) {
+    if (error instanceof ContactError && error.reason === "invalid_appointment")
+      return problem(
+        400,
+        "CONTACT_APPOINTMENT_INVALID",
+        "A selected person cannot be appointed. Review the selection and try again.",
+      );
     if (
       error instanceof z.ZodError ||
       error instanceof PlanningCursorError ||

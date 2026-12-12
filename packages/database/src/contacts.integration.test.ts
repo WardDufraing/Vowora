@@ -120,6 +120,104 @@ function operation(
   );
 }
 describe("wedding contact records", () => {
+  it("only returns eligible same-wedding appointees on an editable owner read and preserves off-page appointments", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const roster = Array.from({ length: 28 }, (_, index) => ({
+        id: createUuidV7(),
+        actorId: createUuidV7(),
+        name: `Member ${String(index).padStart(2, "0")}`,
+      }));
+      await db.insert(tables.user).values(
+        roster.map(({ actorId: id, name }) => ({
+          id,
+          name,
+          email: id + "@directory.example.test",
+          emailVerified: true,
+        })),
+      );
+      await db.insert(tables.weddingMemberships).values(
+        roster.map(({ id, actorId }, index) => ({
+          id,
+          actorId,
+          weddingId,
+          role: index === 2 ? "planner" : "helper",
+          status: index === 0 ? "revoked" : "active",
+          accessExpiresAt: index === 1 ? new Date(0) : null,
+        })),
+      );
+      const appointed = roster.at(-1)!,
+        secondAppointed = roster.at(-2)!;
+      const assigned = [appointed.id, secondAppointed.id].sort();
+      const created = await createContact(
+        db,
+        await operation(db, actor.partner, weddingId),
+        {
+          ...fields,
+          visibility: "private",
+          requestId: randomUUID(),
+          appointedMembershipIds: assigned,
+        },
+      );
+      const ownerRead = (offset?: number) =>
+        readContact(db, actor.partner, weddingId, created.id, offset);
+      expect(await ownerRead()).not.toHaveProperty("appointmentOptions");
+      const first = await ownerRead(0);
+      expect(first).toMatchObject({
+        editable: true,
+        appointedMembershipIds: assigned,
+        nextAppointmentOffset: 25,
+      });
+      if (!("appointmentOptions" in first))
+        throw new Error("Missing editor options");
+      for (const row of [roster[0], roster[1], roster[2]])
+        expect(first.appointmentOptions).not.toContainEqual({
+          id: row.id,
+          name: row.name,
+        });
+      expect(first.appointmentOptions).toEqual(
+        expect.arrayContaining(
+          [appointed, secondAppointed].map(({ id, name }) => ({ id, name })),
+        ),
+      );
+      const second = await ownerRead(25);
+      expect(second).toMatchObject({
+        appointmentOptions: expect.arrayContaining([
+          { id: appointed.id, name: appointed.name },
+        ]),
+        nextAppointmentOffset: null,
+      });
+      const helper = await readContact(
+        db,
+        appointed.actorId,
+        weddingId,
+        created.id,
+        0,
+      );
+      expect(helper).toMatchObject({ isOwner: false, editable: false });
+      expect(helper).not.toHaveProperty("appointmentOptions");
+      expect(helper).not.toHaveProperty("appointedMembershipIds");
+      const edited = await changeContact(
+        db,
+        await operation(db, actor.partner, weddingId, created.id),
+        created.id,
+        {
+          kind: "update",
+          input: {
+            ...fields,
+            visibility: "private",
+            expectedVersion: 1,
+            notes: "Independent source edit",
+          },
+        },
+      );
+      expect(edited).toMatchObject({
+        appointedMembershipIds: assigned,
+        version: 2,
+      });
+    });
+  });
   it("creates, replays, edits and archives by version, without leaking PII into events", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);
@@ -368,12 +466,15 @@ describe("wedding contact records", () => {
                 expectedVersion: 1,
                 ...(revokeWriter
                   ? {}
-                  : { appointedMembershipIds: [member!.id] }),
+                  : {
+                      appointedMembershipIds: [member!.id],
+                      notes: "Unsaved note",
+                    }),
               },
             })
               .then(
-                () => true,
-                () => false,
+                () => undefined,
+                (error: unknown) => error,
               )
               .finally(() => {
                 done = true;
@@ -390,7 +491,14 @@ describe("wedding contact records", () => {
                 await new Promise((resolve) => setTimeout(resolve, 10));
             }
             await admin.query("COMMIT");
-            expect(await result).toBe(false);
+            const denial = await result;
+            expect(denial).toBeInstanceOf(Error);
+            if (!revokeWriter)
+              expect(denial).toMatchObject({ reason: "invalid_appointment" });
+            else
+              expect(denial).not.toMatchObject({
+                reason: "invalid_appointment",
+              });
             expect(blocked).toBe(true);
             expect(
               await readContact(db, actor.partner, weddingId, contact.id),
@@ -630,7 +738,7 @@ describe("wedding contact records", () => {
         update(owner.actorId, 1, {
           appointedMembershipIds: [foreignMember!.id],
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid_appointment" });
       expect(
         await update(appointed.actorId, 1, { company: "Changed" }),
       ).toMatchObject({ version: 2 });
@@ -690,7 +798,7 @@ describe("wedding contact records", () => {
       ).rejects.toMatchObject({ reason: "unavailable" });
       await expect(
         update(owner.actorId, 5, { appointedMembershipIds: [appointed.id] }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid_appointment" });
       expect(await db.select().from(tables.auditEvents)).toHaveLength(0);
       const notices = await db.select().from(tables.outboxEvents);
       expect(notices).toHaveLength(3);
@@ -825,7 +933,7 @@ describe("wedding contact records", () => {
           ...fields,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid" });
       await createContact(db, await operation(db, actor.partner, weddingId), {
         ...fields,
         requestId: randomUUID(),
@@ -879,7 +987,7 @@ describe("wedding contact records", () => {
           ...originalInput,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid" });
       // A stale staff assignment pointing at a different organization's access must fail closed.
       const [foreignAssignment] = await db
         .select()

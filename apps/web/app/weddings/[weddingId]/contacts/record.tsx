@@ -1,0 +1,674 @@
+"use client";
+import { useState, useRef, useEffect, useCallback } from "react";
+import {
+  contactFieldsSchema,
+  suggestedContactTypes,
+  type ContactView,
+  type ContactFields,
+} from "@vowora/contracts";
+import { NextIntlClientProvider } from "next-intl";
+import { ConfirmationDialog } from "../../../../components/ui/shared-patterns";
+import { contactMessages } from "../../../../lib/contact-messages";
+import { weddingMessages } from "../../../../lib/wedding-messages";
+import type { AppLocale } from "../../../../i18n/messages";
+import { useWorkspaceNavigationGuard } from "../../../../components/app-shell";
+import {
+  DirectoryBackLink,
+  ContactResults,
+  contactPath,
+  typeLabel,
+} from "./directory";
+
+type Props = { weddingId: string; locale: AppLocale; contact: ContactView };
+
+export function ContactDetail({
+  weddingId,
+  locale,
+  contact,
+  directoryScope,
+}: Props & { directoryScope: string }) {
+  const l = contactMessages[locale];
+  const [sourceDenied, setSourceDenied] = useState(false);
+  const denySource = useCallback(() => {
+    setSourceDenied(true);
+    // Replace the document as well as the visible view, so its original
+    // server-rendered contact payload is no longer present after revocation.
+    window.location.reload();
+  }, []);
+  const [duplicates, showDuplicates] = useState(false);
+  if (sourceDenied) return <p role="alert">{l.denied}</p>;
+  return (
+    <>
+      <DirectoryBackLink
+        weddingId={weddingId}
+        locale={locale}
+        scope={directoryScope}
+        contactId={contact.id}
+      />
+      <header>
+        <h1>{contact.name}</h1>
+        {contact.editable && (
+          <a
+            className="button"
+            href={contactPath(weddingId, locale, contact.id + "/edit")}
+          >
+            {l.edit}
+          </a>
+        )}
+      </header>
+      <dl>
+        {(["role", "company", "address", "notes"] as const).map(
+          (field) =>
+            contact[field] && (
+              <div key={field}>
+                <dt>{l[field]}</dt>
+                <dd>{contact[field]}</dd>
+              </div>
+            ),
+        )}
+        <div>
+          <dt>{l.visibility}</dt>
+          <dd>{l[contact.visibility]}</dd>
+        </div>
+        {contact.types.length > 0 && (
+          <div>
+            <dt>{l.types}</dt>
+            <dd>{contact.types.map((t) => typeLabel(t, l)).join(", ")}</dd>
+          </div>
+        )}
+        {contact.methods.map((method, index) => (
+          <div key={index}>
+            <dt>
+              {method.label} · {l[method.kind]}
+              {method.preferred && " · " + l.preferred}
+            </dt>
+            <dd>
+              <a
+                href={
+                  (method.kind === "phone" ? "tel:" : "mailto:") + method.value
+                }
+              >
+                {method.value}
+              </a>
+            </dd>
+          </div>
+        ))}
+      </dl>
+      {contact.emergencySelected && <p>{l.emergency_contact}</p>}
+      <button
+        className="button"
+        aria-expanded={duplicates}
+        onClick={() => showDuplicates(!duplicates)}
+      >
+        {l.duplicates}
+      </button>
+      {duplicates && (
+        <ContactResults
+          weddingId={weddingId}
+          locale={locale}
+          filters={{ duplicateOf: contact.id }}
+          onSourceInvalidated={denySource}
+        />
+      )}
+    </>
+  );
+}
+
+const otherType = (type: string) =>
+  !suggestedContactTypes.some((s) => s === type);
+type Method = ContactFields["methods"][number];
+export function ContactEditor({
+  weddingId,
+  locale,
+  contact,
+  canDefineTypes,
+}: Omit<Props, "contact"> & {
+  contact?: ContactView;
+  canDefineTypes: boolean;
+}) {
+  const l = contactMessages[locale];
+  const form = useRef<HTMLFormElement>(null);
+  const guard = useWorkspaceNavigationGuard();
+  const back = contactPath(weddingId, locale, contact?.id);
+  const endpoint = `/api/v1/weddings/${weddingId}/contacts${contact ? "/" + contact.id : ""}`;
+  const [visibility, setVisibility] = useState(contact?.visibility ?? "shared");
+  const [appointments, setAppointments] = useState(
+    contact?.appointedMembershipIds ?? [],
+  );
+  const [methods, setMethods] = useState(
+    () =>
+      contact?.methods.map((method, index) => ({ ...method, key: index })) ??
+      [],
+  );
+  const nextMethod = useRef(methods.length);
+  const [choices, setChoices] = useState(contact?.appointmentOptions ?? []);
+  const [offset, setOffset] = useState(contact?.nextAppointmentOffset);
+  const [custom, setCustom] = useState(
+    () => contact?.types.filter(otherType) ?? [],
+  );
+  const [newType, setNewType] = useState("");
+  const [error, setError] = useState<
+    "conflict" | "invalid" | "invalidAppointment" | "saveError" | null
+  >(null);
+  const [typeMissing, setTypeMissing] = useState(false);
+  const [denied, setDenied] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const lock = useRef(false);
+  const retry = useRef<{ fingerprint: string; requestId: string } | null>(null);
+  const saveRef = useRef(async () => false);
+  useEffect(() => {
+    if (!guard) return;
+    const m = weddingMessages(locale);
+    return guard.register({
+      save: () => saveRef.current(),
+      labels: {
+        title: m.unsavedTitle,
+        description: m.unsavedDescription,
+        save: m.unsavedSave,
+        discard: m.unsavedDiscard,
+        stay: m.unsavedStay,
+        saveFailed: m.requestError,
+      },
+    });
+  }, [guard, locale]);
+  const dirty = () => guard?.setDirty(true);
+  function updateMethod(index: number, patch: Partial<Method>) {
+    setMethods((items) =>
+      items.map((item, i) =>
+        i === index
+          ? { ...item, ...patch }
+          : patch.preferred
+            ? { ...item, preferred: false }
+            : item,
+      ),
+    );
+    dirty();
+  }
+  function recheckEditorAccess() {
+    setDenied(true);
+    const target = contactPath(
+      weddingId,
+      locale,
+      contact ? contact.id + "/edit" : "new",
+    );
+    if (guard) guard.replaceAfterSave(target);
+    else window.location.replace(target);
+  }
+
+  async function submit(archive: boolean, navigate: boolean) {
+    if (
+      lock.current ||
+      !form.current ||
+      (!archive && !form.current.reportValidity())
+    )
+      return false;
+    const data = new FormData(form.current);
+    const optional = (key: string) =>
+      String(data.get(key) ?? "").trim() || null;
+    const pendingType = canDefineTypes ? newType.trim() : "";
+    const fields = contactFieldsSchema.safeParse({
+      name: optional("name"),
+      role: optional("role"),
+      company: optional("company"),
+      address: optional("address"),
+      notes: optional("notes"),
+      methods: methods.map(({ kind, label, value, preferred }) => ({
+        kind,
+        label,
+        value,
+        preferred,
+      })),
+      types: [
+        ...data.getAll("types"),
+        ...custom,
+        ...(pendingType ? [pendingType] : []),
+      ],
+      visibility,
+    });
+    if (!archive && !fields.success) {
+      setError("invalid");
+      return false;
+    }
+    const write = fields.success
+      ? {
+          ...fields.data,
+          emergencySelected: data.has("emergencySelected"),
+          ...(contact?.isOwner &&
+          JSON.stringify(appointments) !==
+            JSON.stringify(contact.appointedMembershipIds)
+            ? { appointedMembershipIds: appointments }
+            : {}),
+        }
+      : undefined;
+    const fingerprint = JSON.stringify(write);
+    if (!contact && retry.current?.fingerprint !== fingerprint)
+      retry.current = { fingerprint, requestId: crypto.randomUUID() };
+    const body = archive
+      ? { expectedVersion: contact!.version }
+      : contact
+        ? { ...write, expectedVersion: contact.version }
+        : { ...write, requestId: retry.current!.requestId };
+    lock.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(endpoint, {
+        method: archive ? "DELETE" : contact ? "PUT" : "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      });
+      if (response.status === 401 || response.status === 403) {
+        recheckEditorAccess();
+        return false;
+      }
+      if (!response.ok) {
+        if (response.status === 400) {
+          const problem = await response.json().catch(() => null);
+          setError(
+            problem?.code === "CONTACT_APPOINTMENT_INVALID"
+              ? "invalidAppointment"
+              : "invalid",
+          );
+        } else setError(response.status === 409 ? "conflict" : "saveError");
+        return false;
+      }
+      const { data: record } = (await response.json()) as { data: ContactView };
+      if (navigate) {
+        const target = contactPath(
+          weddingId,
+          locale,
+          archive ? undefined : record.id,
+        );
+        if (guard) guard.replaceAfterSave(target);
+        else window.location.replace(target);
+      }
+      return true;
+    } catch {
+      setError("saveError");
+      return false;
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  useEffect(() => {
+    saveRef.current = () => submit(false, false);
+  });
+  if (denied)
+    return (
+      <>
+        <p role="alert">{l.denied}</p>
+        <a href={contactPath(weddingId, locale)}>{l.back}</a>
+      </>
+    );
+  async function addType() {
+    const term = newType.trim();
+    if (!term || lock.current) return;
+    let label = term;
+    if (!canDefineTypes) {
+      lock.current = true;
+      setBusy(true);
+      setTypeMissing(false);
+      try {
+        const response = await fetch(
+          `/api/v1/weddings/${weddingId}/contacts/search`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ type: term, limit: 1 }),
+            cache: "no-store",
+          },
+        );
+        if (response.status === 401 || response.status === 403) {
+          recheckEditorAccess();
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const { data } = (await response.json()) as {
+          data: { items: ContactView[] };
+        };
+        const match = data.items[0]?.types.find(
+          (t) => t.toLowerCase() === term.toLowerCase(),
+        );
+        if (!match) {
+          setTypeMissing(true);
+          return;
+        }
+        label = match;
+      } catch {
+        setError("saveError");
+        return;
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
+    }
+    if (
+      !custom.some((t) => t.toLowerCase() === label.toLowerCase()) &&
+      otherType(label)
+    )
+      setCustom([...custom, label]);
+    setNewType("");
+    dirty();
+  }
+  async function loadChoices() {
+    if (offset == null || lock.current) return;
+    lock.current = true;
+    setBusy(true);
+    setError(null);
+    try {
+      const response = await fetch(
+        endpoint + "?editing=true&offset=" + offset,
+        { cache: "no-store" },
+      );
+      if (response.status === 401 || response.status === 403) {
+        recheckEditorAccess();
+        return;
+      }
+      if (!response.ok) throw new Error();
+      const { data } = (await response.json()) as { data: ContactView };
+      if (!data.isOwner || !data.editable) {
+        recheckEditorAccess();
+        return;
+      }
+      if (data.version !== contact?.version) {
+        setError("conflict");
+        return;
+      }
+      setChoices((old) => [
+        ...old,
+        ...(data.appointmentOptions ?? []).filter(
+          (option) => !old.some((o) => o.id === option.id),
+        ),
+      ]);
+      setOffset(data.nextAppointmentOffset);
+    } catch {
+      setError("saveError");
+    } finally {
+      lock.current = false;
+      setBusy(false);
+    }
+  }
+  return (
+    <>
+      <header>
+        <h1>{contact ? l.edit : l.new}</h1>
+      </header>
+      <form
+        aria-busy={busy}
+        className="contact-editor"
+        ref={form}
+        onChange={dirty}
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit(false, true);
+        }}
+      >
+        <fieldset disabled={busy}>
+          <legend className="screen-reader-only">
+            {contact ? l.edit : l.new}
+          </legend>
+          {(["name", "role", "company", "address", "notes"] as const).map(
+            (key) => (
+              <label key={key}>
+                {l[key]}
+                {key === "notes" || key === "address" ? (
+                  <textarea
+                    name={key}
+                    maxLength={key === "notes" ? 4000 : 1000}
+                    defaultValue={contact?.[key] ?? ""}
+                  />
+                ) : (
+                  <input
+                    name={key}
+                    maxLength={200}
+                    required={key === "name"}
+                    defaultValue={contact?.[key] ?? ""}
+                  />
+                )}
+              </label>
+            ),
+          )}
+          <fieldset>
+            <legend>{l.methods}</legend>
+            {methods.map((method, i) => (
+              <fieldset key={method.key}>
+                <legend>
+                  {l.method} {i + 1}
+                </legend>
+                <label>
+                  {l.method}
+                  <select
+                    value={method.kind}
+                    onChange={(e) =>
+                      updateMethod(i, {
+                        kind: e.target.value as Method["kind"],
+                      })
+                    }
+                  >
+                    <option value="phone">{l.phone}</option>
+                    <option value="email">{l.email}</option>
+                  </select>
+                </label>
+                <label>
+                  {l.label}
+                  <input
+                    required
+                    maxLength={64}
+                    value={method.label}
+                    onChange={(e) => updateMethod(i, { label: e.target.value })}
+                  />
+                </label>
+                <label>
+                  {l[method.kind]}
+                  <input
+                    required
+                    type={method.kind === "email" ? "email" : "tel"}
+                    maxLength={method.kind === "email" ? 254 : 64}
+                    value={method.value}
+                    onChange={(e) => updateMethod(i, { value: e.target.value })}
+                  />
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    checked={method.preferred}
+                    onChange={(e) =>
+                      updateMethod(i, { preferred: e.target.checked })
+                    }
+                  />
+                  {l.preferred}
+                </label>
+                <button
+                  type="button"
+                  className="button"
+                  onClick={() => {
+                    setMethods((items) =>
+                      items.filter((item) => item.key !== method.key),
+                    );
+                    dirty();
+                  }}
+                >
+                  {l.remove}
+                </button>
+              </fieldset>
+            ))}
+            {methods.length < 40 && (
+              <button
+                type="button"
+                className="button"
+                onClick={() => {
+                  setMethods([
+                    ...methods,
+                    {
+                      key: nextMethod.current++,
+                      kind: "phone",
+                      label: "",
+                      value: "",
+                      preferred: false,
+                    },
+                  ]);
+                  dirty();
+                }}
+              >
+                {l.addMethod}
+              </button>
+            )}
+          </fieldset>
+          <fieldset>
+            <legend>{l.types}</legend>
+            {suggestedContactTypes.map((type) => (
+              <label key={type}>
+                <input
+                  type="checkbox"
+                  name="types"
+                  value={type}
+                  defaultChecked={contact?.types.includes(type)}
+                />
+                {l[type]}
+              </label>
+            ))}
+            {custom.map((type) => (
+              <label key={type}>
+                <input
+                  type="checkbox"
+                  checked
+                  onChange={() =>
+                    setCustom((values) => values.filter((v) => v !== type))
+                  }
+                />
+                {type}
+              </label>
+            ))}
+            <label>
+              {canDefineTypes ? l.custom : l.existingType}
+              <input
+                value={newType}
+                maxLength={64}
+                onChange={(e) => setNewType(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="button"
+              disabled={!newType.trim()}
+              onClick={() => void addType()}
+            >
+              {canDefineTypes ? l.addType : l.useType}
+            </button>
+            {typeMissing && <p role="status">{l.noSuchType}</p>}
+          </fieldset>
+          {(!contact || contact.isOwner) && (
+            <label>
+              {l.visibility}
+              <select
+                value={visibility}
+                onChange={(e) =>
+                  setVisibility(e.target.value as ContactView["visibility"])
+                }
+              >
+                <option value="shared">{l.shared}</option>
+                <option value="private">{l.private}</option>
+              </select>
+            </label>
+          )}
+          {visibility === "private" &&
+            (!contact ? (
+              <p>{l.appointLater}</p>
+            ) : (
+              contact.isOwner && (
+                <fieldset>
+                  <legend>{l.appointments}</legend>
+                  {choices.map((c) => (
+                    <label key={c.id}>
+                      <input
+                        type="checkbox"
+                        checked={appointments.includes(c.id)}
+                        onChange={(e) =>
+                          setAppointments((ids) =>
+                            e.target.checked
+                              ? [...ids, c.id]
+                              : ids.filter((id) => id !== c.id),
+                          )
+                        }
+                      />
+                      {c.name}
+                    </label>
+                  ))}
+                  {appointments.some(
+                    (id) => !choices.some((option) => option.id === id),
+                  ) && (
+                    <button
+                      className="button"
+                      type="button"
+                      onClick={() => {
+                        setAppointments((ids) =>
+                          ids.filter((id) =>
+                            choices.some((option) => option.id === id),
+                          ),
+                        );
+                        dirty();
+                      }}
+                    >
+                      {l.removeUnavailable}
+                    </button>
+                  )}
+                  {offset != null && (
+                    <button
+                      className="button"
+                      type="button"
+                      onClick={() => void loadChoices()}
+                    >
+                      {l.morePeople}
+                    </button>
+                  )}
+                </fieldset>
+              )
+            ))}
+          <label>
+            <input
+              name="emergencySelected"
+              type="checkbox"
+              defaultChecked={contact?.emergencySelected}
+            />
+            {l.emergency}
+          </label>
+          {error && (
+            <p role="alert">
+              {l[error]}{" "}
+              {error === "conflict" && (
+                <a
+                  href={contactPath(
+                    weddingId,
+                    locale,
+                    contact ? contact.id + "/edit" : "new",
+                  )}
+                >
+                  {l.reload}
+                </a>
+              )}
+            </p>
+          )}
+          <button className="button button--primary" type="submit">
+            {busy ? l.saving : l.save}
+          </button>{" "}
+          <a href={back}>{l.cancel}</a>
+          {contact && (
+            <NextIntlClientProvider locale={locale} messages={{}}>
+              <ConfirmationDialog
+                title={l.archive}
+                description={l.archiveHint}
+                triggerLabel={l.archive}
+                cancelLabel={l.cancel}
+                confirmLabel={l.confirm}
+                risk="destructive"
+                disabled={busy}
+                onConfirm={() => void submit(true, true)}
+              />
+            </NextIntlClientProvider>
+          )}
+        </fieldset>
+      </form>
+    </>
+  );
+}

@@ -2570,6 +2570,27 @@ export const openApiDocument = {
       get: {
         operationId: "readWeddingContact",
         description: "Read an active visible contact.",
+        parameters: [
+          {
+            name: "editing",
+            in: "query",
+            description:
+              "Include appointment choices for the editable record owner.",
+            schema: { type: "boolean", default: false },
+          },
+          {
+            name: "offset",
+            in: "query",
+            description:
+              "Next appointment-choice offset returned by an editor read.",
+            schema: {
+              type: "integer",
+              minimum: 0,
+              maximum: 2147483647,
+              default: 0,
+            },
+          },
+        ],
 
         responses: {
           "200": {
