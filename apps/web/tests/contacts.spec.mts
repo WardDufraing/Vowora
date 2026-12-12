@@ -217,6 +217,14 @@ test("workspace contact screens enforce current record access on navigation, sea
         await page.getByLabel("Fixture helper").uncheck();
         await page.getByRole("button", { name: "Save contact" }).click();
         await expect(page.getByRole("heading", { name })).toBeVisible();
+        await helperPage
+          .getByRole("button", { name: "Possible duplicates" })
+          .click();
+        await expect(
+          helperPage.getByRole("main").getByRole("alert"),
+        ).toHaveText("These contacts are unavailable.");
+        await expect.poll(() => helperPage.content()).not.toContain(notes);
+        expect(await helperPage.content()).not.toContain(name);
         await helperPage.reload();
         await expect(
           helperPage.getByRole("main").getByRole("alert"),
@@ -247,7 +255,19 @@ test("workspace contact screens enforce current record access on navigation, sea
           (await new AxeBuilder({ page }).include(".contact-screen").analyze())
             .violations,
         ).toEqual([]);
-        await page.getByRole("button", { name: "Contact archiveren" }).click();
+        const archive = page.getByRole("button", {
+          name: "Contact archiveren",
+        });
+        await archive.focus();
+        await page.keyboard.press("Enter");
+        const dialog = page.getByRole("dialog", { name: "Contact archiveren" });
+        await expect(
+          dialog.getByRole("button", { name: "Annuleren" }),
+        ).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        await expect(archive).toBeFocused();
+        await archive.click();
         await page
           .getByRole("button", { name: "Archiveren bevestigen" })
           .click();

@@ -147,7 +147,9 @@ describe("wedding contact records", () => {
           accessExpiresAt: index === 1 ? new Date(0) : null,
         })),
       );
-      const appointed = roster.at(-1)!;
+      const appointed = roster.at(-1)!,
+        secondAppointed = roster.at(-2)!;
+      const assigned = [appointed.id, secondAppointed.id].sort();
       const created = await createContact(
         db,
         await operation(db, actor.partner, weddingId),
@@ -155,7 +157,7 @@ describe("wedding contact records", () => {
           ...fields,
           visibility: "private",
           requestId: randomUUID(),
-          appointedMembershipIds: [appointed.id],
+          appointedMembershipIds: assigned,
         },
       );
       const ownerRead = (offset?: number) =>
@@ -164,16 +166,21 @@ describe("wedding contact records", () => {
       const first = await ownerRead(0);
       expect(first).toMatchObject({
         editable: true,
-        appointedMembershipIds: [appointed.id],
+        appointedMembershipIds: assigned,
         nextAppointmentOffset: 25,
       });
       if (!("appointmentOptions" in first))
         throw new Error("Missing editor options");
-      for (const row of [roster[0], roster[1], roster[2], appointed])
+      for (const row of [roster[0], roster[1], roster[2]])
         expect(first.appointmentOptions).not.toContainEqual({
           id: row.id,
           name: row.name,
         });
+      expect(first.appointmentOptions).toEqual(
+        expect.arrayContaining(
+          [appointed, secondAppointed].map(({ id, name }) => ({ id, name })),
+        ),
+      );
       const second = await ownerRead(25);
       expect(second).toMatchObject({
         appointmentOptions: expect.arrayContaining([
@@ -206,7 +213,7 @@ describe("wedding contact records", () => {
         },
       );
       expect(edited).toMatchObject({
-        appointedMembershipIds: [appointed.id],
+        appointedMembershipIds: assigned,
         version: 2,
       });
     });
@@ -916,7 +923,7 @@ describe("wedding contact records", () => {
           ...fields,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid" });
       await createContact(db, await operation(db, actor.partner, weddingId), {
         ...fields,
         requestId: randomUUID(),
@@ -970,7 +977,7 @@ describe("wedding contact records", () => {
           ...originalInput,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "unavailable" });
+      ).rejects.toMatchObject({ reason: "invalid" });
       // A stale staff assignment pointing at a different organization's access must fail closed.
       const [foreignAssignment] = await db
         .select()

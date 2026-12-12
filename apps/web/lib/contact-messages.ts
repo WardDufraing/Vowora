@@ -2,6 +2,11 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    existingType: "Existing type",
+    useType: "Use existing type",
+    noSuchType: "No visible contact uses this type.",
+    removeUnavailable: "Remove unavailable appointments",
+
     morePeople: "Show more people",
     title: "Contacts",
     new: "Add contact",
@@ -65,6 +70,11 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    existingType: "Bestaand type",
+    useType: "Bestaand type gebruiken",
+    noSuchType: "Geen zichtbaar contact heeft dit type.",
+    removeUnavailable: "Niet-beschikbare toewijzingen verwijderen",
+
     morePeople: "Meer personen tonen",
     title: "Contacten",
     new: "Contact toevoegen",
@@ -129,6 +139,11 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    existingType: "Type existant",
+    useType: "Utiliser ce type existant",
+    noSuchType: "Aucun contact visible n’utilise ce type.",
+    removeUnavailable: "Retirer les désignations indisponibles",
+
     morePeople: "Afficher plus de personnes",
     title: "Contacts",
     new: "Ajouter un contact",
@@ -193,6 +208,11 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    existingType: "Vorhandener Typ",
+    useType: "Vorhandenen Typ verwenden",
+    noSuchType: "Kein sichtbarer Kontakt verwendet diesen Typ.",
+    removeUnavailable: "Nicht verfügbare Freigaben entfernen",
+
     morePeople: "Weitere Personen anzeigen",
     title: "Kontakte",
     new: "Kontakt hinzufügen",

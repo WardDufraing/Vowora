@@ -75,7 +75,14 @@ it("retains a delegated editor's source fields on conflict, omits sharing change
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
     .mockResolvedValueOnce(new Response(null, { status: 403 }));
   vi.stubGlobal("fetch", fetch);
-  render(<ContactEditor weddingId={weddingId} locale="en" contact={contact} />);
+  render(
+    <ContactEditor
+      weddingId={weddingId}
+      locale="en"
+      contact={contact}
+      canDefineTypes={false}
+    />,
+  );
   expect(screen.queryByLabelText("Visibility")).toBeNull();
   fireEvent.change(screen.getByLabelText("Notes"), {
     target: { value: "Updated music notes" },
@@ -107,4 +114,49 @@ it("retains a delegated editor's source fields on conflict, omits sharing change
     ),
   );
   expect(screen.queryByDisplayValue(contact.name)).toBeNull();
+});
+
+it("lets a delegated editor reuse a visible custom label and keeps an unrelated draft when a label is unavailable", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: { items: [] } }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { items: [{ ...contact, types: ["Quartet"] }] } }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 400 }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <ContactEditor
+      weddingId={weddingId}
+      locale="en"
+      contact={contact}
+      canDefineTypes={false}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("Notes"), {
+    target: { value: "A draft" },
+  });
+  expect(screen.queryByRole("button", { name: "Add a type" })).toBeNull();
+  fireEvent.change(screen.getByLabelText("Existing type"), {
+    target: { value: "Unknown" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Use existing type" }));
+  await screen.findByText("No visible contact uses this type.");
+  expect(screen.getByLabelText("Notes")).toHaveValue("A draft");
+  fireEvent.change(screen.getByLabelText("Existing type"), {
+    target: { value: "quartet" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Use existing type" }));
+  expect(
+    await screen.findByRole("checkbox", { name: "Quartet" }),
+  ).toBeChecked();
+  fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Check the contact fields",
+  );
+  expect(JSON.parse(fetch.mock.calls[2][1].body).types).toEqual([
+    "vendor",
+    "Quartet",
+  ]);
+  expect(screen.getByLabelText("Notes")).toHaveValue("A draft");
 });

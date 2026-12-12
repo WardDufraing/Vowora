@@ -136,16 +136,27 @@ export function ConfirmationDialog({
   readonly disabled?: boolean;
 }) {
   const locale = useLocale();
+  const cancel = useRef<HTMLButtonElement>(null);
   return (
     <Dialog.Root>
       <Dialog.Trigger asChild>
-        <Button disabled={disabled} variant="secondary">
+        <Button type="button" disabled={disabled} variant="secondary">
           {triggerLabel}
         </Button>
       </Dialog.Trigger>
       <Dialog.Portal>
         <Dialog.Overlay className="dialog__overlay" />
-        <Dialog.Content className="dialog__content" dir="ltr" lang={locale}>
+        <Dialog.Content
+          className="dialog__content"
+          dir="ltr"
+          lang={locale}
+          onOpenAutoFocus={(event) => {
+            if (risk === "destructive" && cancel.current) {
+              event.preventDefault();
+              cancel.current.focus();
+            }
+          }}
+        >
           <Dialog.Title>{title}</Dialog.Title>
           <Dialog.Description>{description}</Dialog.Description>
           <div className="button-row">
@@ -159,7 +170,13 @@ export function ConfirmationDialog({
               </Button>
             </Dialog.Close>
             <Dialog.Close asChild>
-              <Button variant="ghost">{cancelLabel}</Button>
+              <button
+                ref={cancel}
+                type="button"
+                className="button button--ghost"
+              >
+                {cancelLabel}
+              </button>
             </Dialog.Close>
           </div>
         </Dialog.Content>

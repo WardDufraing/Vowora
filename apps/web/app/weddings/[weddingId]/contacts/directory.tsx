@@ -127,10 +127,12 @@ export function ContactResults({
   weddingId,
   locale,
   filters,
+  onAccessDenied,
 }: {
   weddingId: string;
   locale: AppLocale;
   filters: Filters;
+  onAccessDenied?: () => void;
 }) {
   const [query, setQuery] = useState({ cursor: "", attempt: 0 });
   return (
@@ -139,6 +141,7 @@ export function ContactResults({
       weddingId={weddingId}
       locale={locale}
       filters={filters}
+      onAccessDenied={onAccessDenied}
       cursor={query.cursor}
       navigate={(cursor) => setQuery({ cursor, attempt: query.attempt + 1 })}
     />
@@ -149,12 +152,14 @@ function ResultPage({
   weddingId,
   locale,
   filters,
+  onAccessDenied,
   cursor,
   navigate,
 }: {
   weddingId: string;
   locale: AppLocale;
   filters: Filters;
+  onAccessDenied?: () => void;
   cursor: string;
   navigate: (cursor: string) => void;
 }) {
@@ -180,7 +185,10 @@ function ResultPage({
           cache: "no-store",
         },
       );
+      if (request.signal.aborted) return;
       if (!response.ok) {
+        if (response.status === 401 || response.status === 403)
+          onAccessDenied?.();
         setResult(
           response.status === 401 || response.status === 403
             ? "denied"
@@ -195,7 +203,7 @@ function ResultPage({
       if (!request.signal.aborted) setResult("failed");
     });
     return () => request.abort();
-  }, [weddingId, search, type, duplicateOf, cursor]);
+  }, [weddingId, search, type, duplicateOf, cursor, onAccessDenied]);
   if (!result) return <p role="status">{labels.loading}</p>;
   if (typeof result === "string")
     return (

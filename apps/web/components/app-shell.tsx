@@ -353,23 +353,19 @@ export function AppShell({
     },
     [],
   );
-  const replaceAfterSave = useCallback(
-    (href: string) => {
-      setDirty(false);
-      if (!historyGuardRef.current) {
-        router.replace(href);
-        return;
-      }
-      // Remove the guard's synthetic history entry before changing the route.
-      historyGuardRef.current = false;
-      bypassHistoryRef.current = true;
-      window.addEventListener("popstate", () => router.replace(href), {
-        once: true,
-      });
-      window.history.back();
-    },
-    [router],
-  );
+  const replaceAfterSave = useCallback((href: string) => {
+    setDirty(false);
+    const openSaved = () => window.location.replace(href);
+    if (!historyGuardRef.current) {
+      window.setTimeout(openSaved, 0);
+      return;
+    }
+    // Remove the guard's synthetic history entry before fetching the updated record.
+    historyGuardRef.current = false;
+    bypassHistoryRef.current = true;
+    window.addEventListener("popstate", openSaved, { once: true });
+    window.history.back();
+  }, []);
   const guard = useMemo(
     () => ({ register, setDirty, replaceAfterSave }),
     [register, replaceAfterSave],

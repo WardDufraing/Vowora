@@ -264,23 +264,40 @@ async function detail<HKT extends PgQueryResultHKT>(
   };
   if (optionsOffset === undefined || !record.editable) return ownerDetail;
   const pageSize = 25;
-  const rows = await db
-    .select({ membership: weddingMemberships, name: user.name })
-    .from(weddingMemberships)
-    .innerJoin(user, eq(user.id, weddingMemberships.actorId))
-    .where(
-      and(
-        eq(weddingMemberships.weddingId, member.weddingId),
-        eq(weddingMemberships.status, "active"),
-        ne(weddingMemberships.actorId, member.actorId),
-      ),
-    )
+  const candidates = () =>
+    db
+      .select({ membership: weddingMemberships, name: user.name })
+      .from(weddingMemberships)
+      .innerJoin(user, eq(user.id, weddingMemberships.actorId));
+  const inWedding = and(
+    eq(weddingMemberships.weddingId, member.weddingId),
+    eq(weddingMemberships.status, "active"),
+    ne(weddingMemberships.actorId, member.actorId),
+  );
+  const rows = await candidates()
+    .where(inWedding)
     .orderBy(user.name, weddingMemberships.id)
     .limit(pageSize + 1)
     .offset(optionsOffset);
+  // A selected person must be identifiable even before their choices page is loaded.
+  const selected =
+    optionsOffset === 0 && ownerDetail.appointedMembershipIds.length
+      ? await candidates().where(
+          and(
+            inWedding,
+            inArray(weddingMemberships.id, ownerDetail.appointedMembershipIds),
+          ),
+        )
+      : [];
+  const unique = new Map(
+    [...selected, ...rows.slice(0, pageSize)].map((candidate) => [
+      candidate.membership.id,
+      candidate,
+    ]),
+  );
   const appointmentOptions: { id: string; name: string }[] = [];
   const state = new DatabaseWeddingAuthorizationState(db);
-  for (const { membership, name } of rows.slice(0, pageSize)) {
+  for (const { membership, name } of unique.values()) {
     // Planner membership also depends on the current organization assignment.
     const active =
       membership.role === "planner"
@@ -637,7 +654,7 @@ async function validateWrite<HKT extends PgQueryResultHKT>(
         sql`label in (select jsonb_array_elements_text(${JSON.stringify(custom)}::jsonb))`,
       ),
     );
-  if (allowed.length !== custom.length) throw new ContactError("unavailable");
+  if (allowed.length !== custom.length) throw new ContactError("invalid");
 }
 
 export async function createContact<HKT extends PgQueryResultHKT>(

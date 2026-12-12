@@ -1,11 +1,13 @@
 "use client";
-import { useState, useRef, useEffect } from "react";
+import { useState, useRef, useEffect, useCallback } from "react";
 import {
   contactFieldsSchema,
   suggestedContactTypes,
   type ContactView,
   type ContactFields,
 } from "@vowora/contracts";
+import { NextIntlClientProvider } from "next-intl";
+import { ConfirmationDialog } from "../../../../components/ui/shared-patterns";
 import { contactMessages } from "../../../../lib/contact-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 import type { AppLocale } from "../../../../i18n/messages";
@@ -16,7 +18,15 @@ type Props = { weddingId: string; locale: AppLocale; contact: ContactView };
 
 export function ContactDetail({ weddingId, locale, contact }: Props) {
   const l = contactMessages[locale];
+  const [sourceDenied, setSourceDenied] = useState(false);
+  const denySource = useCallback(() => {
+    setSourceDenied(true);
+    // Replace the document as well as the visible view, so its original
+    // server-rendered contact payload is no longer present after revocation.
+    window.location.reload();
+  }, []);
   const [duplicates, showDuplicates] = useState(false);
+  if (sourceDenied) return <p role="alert">{l.denied}</p>;
   return (
     <>
       <a href={contactPath(weddingId, locale)}>{l.back}</a>
@@ -82,6 +92,7 @@ export function ContactDetail({ weddingId, locale, contact }: Props) {
           weddingId={weddingId}
           locale={locale}
           filters={{ duplicateOf: contact.id }}
+          onAccessDenied={denySource}
         />
       )}
     </>
@@ -95,7 +106,11 @@ export function ContactEditor({
   weddingId,
   locale,
   contact,
-}: Omit<Props, "contact"> & { contact?: ContactView }) {
+  canDefineTypes,
+}: Omit<Props, "contact"> & {
+  contact?: ContactView;
+  canDefineTypes: boolean;
+}) {
   const l = contactMessages[locale];
   const form = useRef<HTMLFormElement>(null);
   const guard = useWorkspaceNavigationGuard();
@@ -120,7 +135,7 @@ export function ContactEditor({
   const [error, setError] = useState<
     "conflict" | "invalid" | "saveError" | null
   >(null);
-  const [confirm, setConfirm] = useState(false);
+  const [typeMissing, setTypeMissing] = useState(false);
   const [denied, setDenied] = useState(false);
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
@@ -164,7 +179,7 @@ export function ContactEditor({
     const data = new FormData(form.current);
     const optional = (key: string) =>
       String(data.get(key) ?? "").trim() || null;
-    const pendingType = newType.trim();
+    const pendingType = canDefineTypes ? newType.trim() : "";
     const fields = contactFieldsSchema.safeParse({
       name: optional("name"),
       role: optional("role"),
@@ -260,6 +275,57 @@ export function ContactEditor({
         <a href={contactPath(weddingId, locale)}>{l.back}</a>
       </>
     );
+  async function addType() {
+    const term = newType.trim();
+    if (!term || lock.current) return;
+    let label = term;
+    if (!canDefineTypes) {
+      lock.current = true;
+      setBusy(true);
+      setTypeMissing(false);
+      try {
+        const response = await fetch(
+          `/api/v1/weddings/${weddingId}/contacts/search`,
+          {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({ type: term, limit: 1 }),
+            cache: "no-store",
+          },
+        );
+        if (response.status === 401 || response.status === 403) {
+          setDenied(true);
+          guard?.setDirty(false);
+          return;
+        }
+        if (!response.ok) throw new Error();
+        const { data } = (await response.json()) as {
+          data: { items: ContactView[] };
+        };
+        const match = data.items[0]?.types.find(
+          (t) => t.toLowerCase() === term.toLowerCase(),
+        );
+        if (!match) {
+          setTypeMissing(true);
+          return;
+        }
+        label = match;
+      } catch {
+        setError("saveError");
+        return;
+      } finally {
+        lock.current = false;
+        setBusy(false);
+      }
+    }
+    if (
+      !custom.some((t) => t.toLowerCase() === label.toLowerCase()) &&
+      otherType(label)
+    )
+      setCustom([...custom, label]);
+    setNewType("");
+    dirty();
+  }
   async function loadChoices() {
     if (offset == null || lock.current) return;
     lock.current = true;
@@ -452,7 +518,7 @@ export function ContactEditor({
               </label>
             ))}
             <label>
-              {l.custom}
+              {canDefineTypes ? l.custom : l.existingType}
               <input
                 value={newType}
                 maxLength={64}
@@ -463,20 +529,11 @@ export function ContactEditor({
               type="button"
               className="button"
               disabled={!newType.trim()}
-              onClick={() => {
-                if (
-                  !custom.some(
-                    (t) => t.toLowerCase() === newType.trim().toLowerCase(),
-                  ) &&
-                  otherType(newType.trim())
-                )
-                  setCustom([...custom, newType.trim()]);
-                setNewType("");
-                dirty();
-              }}
+              onClick={() => void addType()}
             >
-              {l.addType}
+              {canDefineTypes ? l.addType : l.useType}
             </button>
+            {typeMissing && <p role="status">{l.noSuchType}</p>}
           </fieldset>
           {(!contact || contact.isOwner) && (
             <label>
@@ -499,12 +556,7 @@ export function ContactEditor({
               contact.isOwner && (
                 <fieldset>
                   <legend>{l.appointments}</legend>
-                  {[
-                    ...choices,
-                    ...appointments
-                      .filter((id) => !choices.some((c) => c.id === id))
-                      .map((id) => ({ id, name: l.unavailableMember })),
-                  ].map((c) => (
+                  {choices.map((c) => (
                     <label key={c.id}>
                       <input
                         type="checkbox"
@@ -520,6 +572,24 @@ export function ContactEditor({
                       {c.name}
                     </label>
                   ))}
+                  {appointments.some(
+                    (id) => !choices.some((option) => option.id === id),
+                  ) && (
+                    <button
+                      className="button"
+                      type="button"
+                      onClick={() => {
+                        setAppointments((ids) =>
+                          ids.filter((id) =>
+                            choices.some((option) => option.id === id),
+                          ),
+                        );
+                        dirty();
+                      }}
+                    >
+                      {l.removeUnavailable}
+                    </button>
+                  )}
                   {offset != null && (
                     <button
                       className="button"
@@ -560,35 +630,20 @@ export function ContactEditor({
             {busy ? l.saving : l.save}
           </button>{" "}
           <a href={back}>{l.cancel}</a>
-          {contact &&
-            (!confirm ? (
-              <button
-                type="button"
-                className="button"
-                onClick={() => setConfirm(true)}
-              >
-                {l.archive}
-              </button>
-            ) : (
-              <fieldset>
-                <legend>{l.archive}</legend>
-                <p>{l.archiveHint}</p>
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => void submit(true, true)}
-                >
-                  {l.confirm}
-                </button>{" "}
-                <button
-                  type="button"
-                  className="button"
-                  onClick={() => setConfirm(false)}
-                >
-                  {l.cancel}
-                </button>
-              </fieldset>
-            ))}
+          {contact && (
+            <NextIntlClientProvider locale={locale} messages={{}}>
+              <ConfirmationDialog
+                title={l.archive}
+                description={l.archiveHint}
+                triggerLabel={l.archive}
+                cancelLabel={l.cancel}
+                confirmLabel={l.confirm}
+                risk="destructive"
+                disabled={busy}
+                onConfirm={() => void submit(true, true)}
+              />
+            </NextIntlClientProvider>
+          )}
         </fieldset>
       </form>
     </>

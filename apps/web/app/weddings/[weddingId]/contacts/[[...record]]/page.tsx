@@ -55,7 +55,7 @@ export default async function ContactsPage({
   if (!session) redirect(`/sign-in?next=${encodeURIComponent(path)}`);
   const actorId = session.user.id;
   const labels = contactMessages[locale];
-  let navigation, canCreate;
+  let navigation, canCreate, canDefineTypes;
   try {
     const shell = await loadWeddingShellForActor({ actorId, weddingId });
     if (!shell) throw new Error();
@@ -67,17 +67,16 @@ export default async function ContactsPage({
       requestedPath: base,
       locale,
     });
-    canCreate = evaluateWeddingRecordPermission(
-      parseWeddingMembership(shell.current.membership),
-      {
-        actorId,
-        weddingId,
-        area: "contacts",
-        relationship: "new_record",
-        visibility: "wedding_shared",
-        action: "edit",
-      },
-    ).allowed;
+    const membership = parseWeddingMembership(shell.current.membership);
+    canDefineTypes = membership.role === "partner";
+    canCreate = evaluateWeddingRecordPermission(membership, {
+      actorId,
+      weddingId,
+      area: "contacts",
+      relationship: "new_record",
+      visibility: "wedding_shared",
+      action: "edit",
+    }).allowed;
   } catch {
     return <WorkspaceUnavailable kind="wedding" locale={locale} />;
   }
@@ -87,7 +86,11 @@ export default async function ContactsPage({
         <Suspense fallback={<p role="status">{labels.loading}</p>}>
           {create ? (
             canCreate ? (
-              <ContactEditor weddingId={weddingId} locale={locale} />
+              <ContactEditor
+                weddingId={weddingId}
+                locale={locale}
+                canDefineTypes={canDefineTypes}
+              />
             ) : (
               <p role="alert">{labels.denied}</p>
             )
@@ -97,6 +100,7 @@ export default async function ContactsPage({
               actorId={actorId}
               contactId={contactId.data}
               locale={locale}
+              canDefineTypes={canDefineTypes}
               editing={record[1] === "edit"}
               path={path}
             />
@@ -119,6 +123,7 @@ async function ContactContent({
   contactId,
   locale,
   editing,
+  canDefineTypes,
   path,
 }: {
   weddingId: string;
@@ -126,11 +131,13 @@ async function ContactContent({
   contactId: string;
   locale: AppLocale;
   editing: boolean;
+  canDefineTypes: boolean;
   path: string;
 }) {
   const labels = contactMessages[locale];
+  let contact;
   try {
-    const contact = contactViewSchema.parse(
+    contact = contactViewSchema.parse(
       await readContact(
         getRuntimeDatabase().database,
         actorId,
@@ -138,20 +145,6 @@ async function ContactContent({
         contactId,
         editing ? 0 : undefined,
       ),
-    );
-    if (editing)
-      return contact.editable ? (
-        <ContactEditor
-          key={contact.id}
-          weddingId={weddingId}
-          contact={contact}
-          locale={locale}
-        />
-      ) : (
-        <p role="alert">{labels.denied}</p>
-      );
-    return (
-      <ContactDetail weddingId={weddingId} contact={contact} locale={locale} />
     );
   } catch (error) {
     return (
@@ -168,4 +161,19 @@ async function ContactContent({
       </>
     );
   }
+  if (editing)
+    return contact.editable ? (
+      <ContactEditor
+        key={contact.id}
+        canDefineTypes={canDefineTypes}
+        weddingId={weddingId}
+        contact={contact}
+        locale={locale}
+      />
+    ) : (
+      <p role="alert">{labels.denied}</p>
+    );
+  return (
+    <ContactDetail weddingId={weddingId} contact={contact} locale={locale} />
+  );
 }
