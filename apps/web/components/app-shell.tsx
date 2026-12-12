@@ -1,5 +1,6 @@
 "use client";
 
+import { registerShellHistoryGuard } from "../lib/workspace-history";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   CalendarDays,
@@ -341,6 +342,17 @@ export function AppShell({
   const saveRef = useRef<(() => Promise<boolean>) | null>(null);
   const historyGuardRef = useRef(false);
   const bypassHistoryRef = useRef(false);
+  const guardedUrl = useRef("");
+  useEffect(
+    () =>
+      registerShellHistoryGuard(
+        () =>
+          guardedUrl.current === window.location.href &&
+          (historyGuardRef.current || bypassHistoryRef.current),
+      ),
+    [],
+  );
+
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const register = useCallback<WorkspaceNavigationGuard["register"]>(
     (input) => {
@@ -373,6 +385,7 @@ export function AppShell({
 
   useEffect(() => {
     if (dirty && !historyGuardRef.current) {
+      guardedUrl.current = window.location.href;
       window.history.pushState(
         { ...window.history.state, voworaUnsavedGuard: true },
         "",

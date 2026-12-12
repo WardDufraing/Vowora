@@ -16,6 +16,16 @@ import {
   withIsolatedTestSchema,
 } from "@vowora/database/testing";
 
+// Exercise Chromium's native history cache as well as Next's route history.
+test.use({
+  launchOptions: {
+    ignoreDefaultArgs: ["--disable-back-forward-cache"],
+    ...(process.env.CHROMIUM_PATH
+      ? { executablePath: process.env.CHROMIUM_PATH }
+      : {}),
+  },
+});
+
 const base = "http://127.0.0.1:3104";
 const secret = "synthetic-auth-secret-for-contact-browser-fixture";
 test("workspace contact screens enforce current record access on navigation, search and reload", async ({
@@ -393,6 +403,121 @@ test("workspace contact screens enforce current record access on navigation, sea
             ).toHaveCount(0);
           }
         }
+
+        const historyName = "History private " + randomUUID();
+        const historyNotes = "History notes " + randomUUID();
+        const historyFields = {
+          ...fields,
+          name: historyName,
+          notes: historyNotes,
+        };
+        const historyId = await make(historyFields);
+        const historyDetail = path + "/" + historyId;
+        const openHistoryResult = async () => {
+          await helperPage.goto(path);
+          await helperPage.getByRole("searchbox").fill(historyName);
+          await helperPage
+            .getByRole("button", { name: "Search", exact: true })
+            .click();
+          await helperPage.getByRole("link", { name: historyName }).click();
+          await expect(
+            helperPage.getByRole("heading", { name: historyName }),
+          ).toBeVisible();
+        };
+        const traverse = async (
+          direction: "back" | "forward",
+          expectedPath: string,
+        ) => {
+          const document = helperPage.waitForResponse(
+            (r) =>
+              r.request().resourceType() === "document" &&
+              new URL(r.url()).pathname === expectedPath,
+            { timeout: 10_000 },
+          );
+          await Promise.all([
+            document,
+            direction === "back" ? helperPage.goBack() : helperPage.goForward(),
+          ]);
+          return (await document).text();
+        };
+        await openHistoryResult();
+        await helperPage.getByRole("link", { name: "All contacts" }).click();
+        await expect(helperPage.getByRole("searchbox")).toHaveValue(
+          historyName,
+        );
+        expect(
+          (
+            await owner.request.put(api + "/" + historyId, {
+              headers: { origin: base },
+              data: {
+                ...historyFields,
+                appointedMembershipIds: [],
+                expectedVersion: 1,
+              },
+            })
+          ).status(),
+        ).toBe(200);
+        expect((await helper.request.get(api + "/" + historyId)).status()).toBe(
+          403,
+        );
+        const revokedHistory = await traverse("back", historyDetail);
+        await expect(
+          helperPage.getByRole("main").getByRole("alert"),
+        ).toBeVisible();
+        for (const value of [historyName, historyNotes]) {
+          expect(revokedHistory).not.toContain(value);
+          expect(await helperPage.content()).not.toContain(value);
+        }
+        expect(
+          (
+            await owner.request.put(api + "/" + historyId, {
+              headers: { origin: base },
+              data: { ...historyFields, expectedVersion: 2 },
+            })
+          ).status(),
+        ).toBe(200);
+        await openHistoryResult();
+        const helperCookies = await helper.cookies(base);
+        await helper.addCookies(await editor.cookies(base));
+        expect((await helper.request.get(api + "/" + historyId)).status()).toBe(
+          403,
+        );
+        const switchedList = await traverse("back", path);
+        await expect(helperPage.getByRole("searchbox")).toHaveValue("");
+        expect(switchedList).not.toContain(historyName);
+        expect(await helperPage.content()).not.toContain(historyName);
+        const switchedDetail = await traverse("forward", historyDetail);
+        await expect(
+          helperPage.getByRole("main").getByRole("alert"),
+        ).toBeVisible();
+        for (const value of [historyName, historyNotes]) {
+          expect(switchedDetail).not.toContain(value);
+          expect(await helperPage.content()).not.toContain(value);
+        }
+        await helper.addCookies(helperCookies);
+        await helperPage.goto(historyDetail);
+        await expect(
+          helperPage.getByRole("heading", { name: historyName }),
+        ).toBeVisible();
+        await helperPage.goto("/robots.txt");
+        expect(
+          (
+            await owner.request.put(api + "/" + historyId, {
+              headers: { origin: base },
+              data: {
+                ...historyFields,
+                appointedMembershipIds: [],
+                expectedVersion: 3,
+              },
+            })
+          ).status(),
+        ).toBe(200);
+        const crossDocument = await traverse("back", historyDetail);
+        await expect(
+          helperPage.getByRole("main").getByRole("alert"),
+        ).toBeVisible();
+        expect(crossDocument).not.toContain(historyNotes);
+        expect(await helperPage.content()).not.toContain(historyName);
 
         await helperPage.goto(path);
         await helperPage.getByRole("searchbox").fill("Candidate");
