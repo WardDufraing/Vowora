@@ -46,7 +46,11 @@ import { emitPlanningEvent } from "./planning-events.js";
 export class ContactError extends Error {
   constructor(
     readonly reason:
-      "unavailable" | "conflict" | "invalid" | "invalid_appointment",
+      | "unavailable"
+      | "conflict"
+      | "invalid"
+      | "invalid_appointment"
+      | "invalid_type",
   ) {
     super("The contact operation could not be completed");
   }
@@ -657,7 +661,7 @@ async function validateWrite<HKT extends PgQueryResultHKT>(
         sql`label in (select jsonb_array_elements_text(${JSON.stringify(custom)}::jsonb))`,
       ),
     );
-  if (allowed.length !== custom.length) throw new ContactError("invalid");
+  if (allowed.length !== custom.length) throw new ContactError("invalid_type");
 }
 
 export async function createContact<HKT extends PgQueryResultHKT>(

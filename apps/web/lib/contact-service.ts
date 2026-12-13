@@ -211,6 +211,12 @@ export async function contactRequest(
       ),
     );
   } catch (error) {
+    if (error instanceof ContactError && error.reason === "invalid_type")
+      return problem(
+        400,
+        "CONTACT_TYPE_INVALID",
+        "A selected contact type cannot be used. Review your selection.",
+      );
     if (error instanceof ContactError && error.reason === "invalid_appointment")
       return problem(
         400,

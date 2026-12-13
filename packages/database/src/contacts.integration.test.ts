@@ -933,7 +933,7 @@ describe("wedding contact records", () => {
           ...fields,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "invalid" });
+      ).rejects.toMatchObject({ reason: "invalid_type" });
       await createContact(db, await operation(db, actor.partner, weddingId), {
         ...fields,
         requestId: randomUUID(),
@@ -987,7 +987,7 @@ describe("wedding contact records", () => {
           ...originalInput,
           requestId: randomUUID(),
         }),
-      ).rejects.toMatchObject({ reason: "invalid" });
+      ).rejects.toMatchObject({ reason: "invalid_type" });
       // A stale staff assignment pointing at a different organization's access must fail closed.
       const [foreignAssignment] = await db
         .select()

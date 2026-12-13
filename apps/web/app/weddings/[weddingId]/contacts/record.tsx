@@ -26,7 +26,10 @@ import {
 } from "../../../../lib/contact-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 import type { AppLocale } from "../../../../i18n/messages";
-import { useWorkspaceNavigationGuard } from "../../../../components/app-shell";
+import {
+  useWorkspaceNavigationGuard,
+  type GuardSaveResult,
+} from "../../../../components/app-shell";
 import {
   ContactNavigationLink,
   hasContactDirectoryContext,
@@ -278,6 +281,7 @@ export function ContactEditor({
     pendingFocus.current = unique[0]?.id ?? null;
     setError(null);
     setFieldIssues(unique);
+    return { invalidFieldId: issues[0].id };
   }
   function clearFieldIssues(...ids: string[]) {
     setFieldIssues((current) =>
@@ -289,7 +293,7 @@ export function ContactEditor({
   const [denied, setDenied] = useState(false);
   const lock = useRef(false);
   const retry = useRef<{ fingerprint: string; requestId: string } | null>(null);
-  const saveRef = useRef(async () => false);
+  const saveRef = useRef<() => Promise<GuardSaveResult>>(async () => false);
   useEffect(() => {
     if (!guard) return;
     const m = weddingMessages(locale);
@@ -377,10 +381,7 @@ export function ContactEditor({
           message: l.appointmentLimit,
         });
       }
-      if (issues.length) {
-        showFieldIssues(issues);
-        return false;
-      }
+      if (issues.length) return showFieldIssues(issues);
     }
     setFieldIssues([]);
     const write = fields.success
@@ -419,13 +420,19 @@ export function ContactEditor({
         if (response.status === 400) {
           const problem = await response.json().catch(() => null);
           if (problem?.code === "CONTACT_APPOINTMENT_INVALID") {
-            showFieldIssues([
+            return showFieldIssues([
               {
                 ...appointmentField,
                 message: l.invalidAppointment,
               },
             ]);
-          } else setError("invalid");
+          }
+          if (problem?.code === "CONTACT_TYPE_INVALID") {
+            return showFieldIssues([
+              { id: "contact-types", label: l.types, message: l.invalidType },
+            ]);
+          }
+          setError("invalid");
         } else setError(response.status === 409 ? "conflict" : "saveError");
         return false;
       }

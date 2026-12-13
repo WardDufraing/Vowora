@@ -227,6 +227,24 @@ test("workspace contact screens enforce current record access on navigation, sea
         );
         await expect(page.getByLabel("Visibility")).toHaveValue("private");
         await expect(customType).toHaveValue("VENDOR");
+        const cancel = page.getByRole("link", { name: "Cancel" });
+        await cancel.click();
+        const unsavedDialog = page.getByRole("dialog", {
+          name: "Unsaved changes",
+        });
+        await unsavedDialog
+          .getByRole("button", { name: "Save", exact: true })
+          .click();
+        await expect(unsavedDialog).toHaveCount(0);
+        await expect(phone).toBeFocused();
+        await expect(phone).toHaveAccessibleDescription(
+          /phone number with at least one digit/,
+        );
+        await expect(page.getByRole("textbox", { name: "Notes" })).toHaveValue(
+          notes,
+        );
+        await cancel.click();
+        await unsavedDialog.getByRole("button", { name: "Stay" }).click();
         await phone.fill("+32 2 555 01 22");
         await save.click();
         await expect(types).toBeFocused();
@@ -403,6 +421,128 @@ test("workspace contact screens enforce current record access on navigation, sea
           return (await response.json()).data.id as string;
         };
         const sourceId = await make(fields);
+        // The helper may reuse a type visible when picked and lose that source before saving.
+        const chosenType = "Quartet " + randomUUID();
+        const delegatedFields = {
+          ...fields,
+          name: "Delegated " + randomUUID(),
+          methods: [],
+          appointedMembershipIds: [identities[5].membershipId],
+        };
+        const editId = await make(delegatedFields);
+        const typeFields = {
+          ...delegatedFields,
+          name: "Type source " + randomUUID(),
+          types: [chosenType],
+        };
+        const typeId = await make(typeFields);
+        const delegatedPage = await editor.newPage();
+        await delegatedPage.goto(path + "/" + editId + "/edit");
+        const draft = "Delegated draft " + randomUUID();
+        await delegatedPage.getByRole("textbox", { name: "Notes" }).fill(draft);
+        await delegatedPage
+          .getByRole("textbox", { name: "Existing type" })
+          .fill(chosenType);
+        await delegatedPage
+          .getByRole("button", { name: "Use existing type" })
+          .click();
+        const chosen = delegatedPage.getByRole("checkbox", {
+          name: chosenType,
+          exact: true,
+        });
+        await expect(chosen).toBeChecked();
+        expect(
+          (
+            await owner.request.put(api + "/" + typeId, {
+              headers: { origin: base },
+              data: {
+                ...typeFields,
+                appointedMembershipIds: [],
+                expectedVersion: 1,
+              },
+            })
+          ).status(),
+        ).toBe(200);
+        expect((await editor.request.get(api + "/" + typeId)).status()).toBe(
+          403,
+        );
+        const rejectType = async () => {
+          const rejected = delegatedPage.waitForResponse(
+            (r) =>
+              r.url().endsWith("/contacts/" + editId) &&
+              r.request().method() === "PUT",
+          );
+          await delegatedPage
+            .getByRole("button", { name: "Save contact" })
+            .click();
+          const response = await rejected;
+          expect(response.status()).toBe(400);
+          const problem = await response.json();
+          expect(problem.code).toBe("CONTACT_TYPE_INVALID");
+          for (const value of [chosenType, typeId, typeFields.name])
+            expect(JSON.stringify(problem)).not.toContain(value);
+          const types = delegatedPage.getByRole("group", {
+            name: "Contact types",
+            exact: true,
+          });
+          await expect(types).toBeFocused();
+          await expect(types).toHaveAttribute("aria-invalid", "true");
+          await expect(types).toHaveAccessibleDescription(
+            /A selected contact type cannot be used/,
+          );
+          await expect(chosen).toBeChecked();
+          await expect(
+            delegatedPage.getByRole("textbox", { name: "Notes" }),
+          ).toHaveValue(draft);
+          return {
+            code: problem.code,
+            title: problem.title,
+            detail: problem.detail,
+          };
+        };
+        const hiddenTypeProblem = await rejectType();
+        expect(
+          (
+            await owner.request.put(api + "/" + typeId, {
+              headers: { origin: base },
+              data: { ...typeFields, expectedVersion: 2 },
+            })
+          ).status(),
+        ).toBe(200);
+        const visibleTypeSource = await editor.request.get(api + "/" + typeId);
+        expect(visibleTypeSource.status()).toBe(200);
+        expect((await visibleTypeSource.json()).data.types).toEqual([
+          chosenType,
+        ]);
+        expect(
+          (
+            await owner.request.delete(api + "/" + typeId, {
+              headers: { origin: base },
+              data: { expectedVersion: 3 },
+            })
+          ).status(),
+        ).toBe(200);
+        expect(await rejectType()).toEqual(hiddenTypeProblem);
+        await chosen.click();
+        await expect(chosen).toHaveCount(0);
+        await delegatedPage
+          .getByRole("button", { name: "Save contact" })
+          .click();
+        await expect(
+          delegatedPage.getByRole("heading", { name: delegatedFields.name }),
+        ).toBeVisible();
+        const savedDelegated = await (
+          await editor.request.get(api + "/" + editId)
+        ).json();
+        expect(savedDelegated.data).toMatchObject({
+          name: delegatedFields.name,
+          notes: draft,
+          version: 2,
+          types: ["vendor"],
+          visibility: "private",
+        });
+        await delegatedPage.close();
+
         for (let index = 0; index < 31; index++)
           await make({
             ...fields,

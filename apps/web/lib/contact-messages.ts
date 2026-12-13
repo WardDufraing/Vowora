@@ -2,6 +2,8 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    invalidType:
+      "A selected contact type cannot be used. Remove it and try again.",
     nameRequired: "Enter a name for this contact.",
     methodLabelRequired: "Enter a label for this contact method.",
     invalidPhone:
@@ -83,6 +85,8 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    invalidType:
+      "Een geselecteerd contacttype kan niet worden gebruikt. Verwijder het en probeer opnieuw.",
     nameRequired: "Vul een naam in voor dit contact.",
     methodLabelRequired: "Vul een label in voor dit contactgegeven.",
     invalidPhone:
@@ -166,6 +170,8 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    invalidType:
+      "Un type de contact sélectionné ne peut pas être utilisé. Retirez-le et réessayez.",
     nameRequired: "Saisissez un nom pour ce contact.",
     methodLabelRequired: "Saisissez un libellé pour cette coordonnée.",
     invalidPhone:
@@ -250,6 +256,8 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    invalidType:
+      "Ein ausgewählter Kontakttyp kann nicht verwendet werden. Entfernen Sie ihn und versuchen Sie es erneut.",
     nameRequired: "Geben Sie einen Namen für diesen Kontakt ein.",
     methodLabelRequired:
       "Geben Sie eine Bezeichnung für diese Kontaktmöglichkeit ein.",

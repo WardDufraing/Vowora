@@ -141,7 +141,9 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
     .mockResolvedValueOnce(
       Response.json({ data: { items: [{ ...contact, types: ["Quartet"] }] } }),
     )
-    .mockResolvedValueOnce(new Response(null, { status: 400 }));
+    .mockResolvedValueOnce(
+      Response.json({ code: "CONTACT_TYPE_INVALID" }, { status: 400 }),
+    );
   vi.stubGlobal("fetch", fetch);
   render(
     <ContactEditor
@@ -170,8 +172,11 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
   ).toBeChecked();
   fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Check the contact fields",
+    contactMessages.en.invalidType,
   );
+  const types = screen.getByRole("group", { name: "Contact types" });
+  expect(types).toHaveFocus();
+  expect(types).toHaveAccessibleDescription(contactMessages.en.invalidType);
   expect(JSON.parse(fetch.mock.calls[2][1].body).types).toEqual([
     "vendor",
     "Quartet",

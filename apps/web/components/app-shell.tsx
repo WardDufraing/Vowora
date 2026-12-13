@@ -66,9 +66,11 @@ interface NavigationGuardLabels {
   readonly saveFailed: string;
 }
 
+export type GuardSaveResult = boolean | { invalidFieldId: string };
+
 interface WorkspaceNavigationGuard {
   readonly register: (input: {
-    readonly save: () => Promise<boolean>;
+    readonly save: () => Promise<GuardSaveResult>;
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
@@ -339,7 +341,7 @@ export function AppShell({
   const [savingNavigation, setSavingNavigation] = useState(false);
   const [navigationSaveFailed, setNavigationSaveFailed] = useState(false);
   const [guardLabels, setGuardLabels] = useState(defaultNavigationGuardLabels);
-  const saveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const saveRef = useRef<(() => Promise<GuardSaveResult>) | null>(null);
   const historyGuardRef = useRef(false);
   const bypassHistoryRef = useRef(false);
   const guardedUrl = useRef("");
@@ -353,6 +355,7 @@ export function AppShell({
     [],
   );
 
+  const invalidFieldRef = useRef<string | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const register = useCallback<WorkspaceNavigationGuard["register"]>(
     (input) => {
@@ -489,7 +492,11 @@ export function AppShell({
     setNavigationSaveFailed(false);
     const saved = await saveRef.current();
     setSavingNavigation(false);
-    if (saved) proceed(pendingNavigation);
+    if (typeof saved === "object") {
+      // The form's identified field becomes reachable after the modal closes.
+      invalidFieldRef.current = saved.invalidFieldId;
+      setPendingNavigation(null);
+    } else if (saved) proceed(pendingNavigation);
     else setNavigationSaveFailed(true);
   }, [pendingNavigation, proceed]);
   const primaryMobile = selectMobilePrimaryDestinations(model.destinations);
@@ -592,7 +599,11 @@ export function AppShell({
             className="dialog__content"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              returnFocusRef.current?.focus();
+              const invalidField =
+                invalidFieldRef.current &&
+                document.getElementById(invalidFieldRef.current);
+              invalidFieldRef.current = null;
+              (invalidField || returnFocusRef.current)?.focus();
             }}
           >
             <Dialog.Title>{guardLabels.title}</Dialog.Title>
