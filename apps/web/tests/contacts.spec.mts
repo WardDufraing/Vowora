@@ -186,14 +186,68 @@ test("workspace contact screens enforce current record access on navigation, sea
         await page.getByRole("link", { name: "Add contact" }).click();
         const name = "Private musician " + randomUUID(),
           notes = "Private note " + randomUUID();
-        await page.getByLabel("Name", { exact: true }).fill(name);
+        await page
+          .getByRole("textbox", { name: "Name", exact: true })
+          .fill(name);
         await page.getByLabel("Notes", { exact: true }).fill(notes);
         await page.getByLabel("Visibility").selectOption("private");
-        await page.getByRole("button", { name: "Save contact" }).click();
+        await page.getByRole("button", { name: "Add contact method" }).click();
+        const phone = page.getByRole("textbox", { name: "Phone", exact: true });
+        await page
+          .getByRole("textbox", { name: "Label", exact: true })
+          .fill("Studio");
+        await phone.fill("call office");
+        await page
+          .getByRole("checkbox", { name: "Vendor", exact: true })
+          .check();
+        const customType = page.getByRole("textbox", { name: "Other types" });
+        await customType.fill("VENDOR");
+        const save = page.getByRole("button", { name: "Save contact" });
+        await save.click();
+        await expect(phone).toBeFocused();
+        await expect(phone).toHaveAttribute("aria-invalid", "true");
+        await expect(phone).toHaveAccessibleDescription(
+          /phone number with at least one digit/,
+        );
+        const types = page.getByRole("group", {
+          name: "Contact types",
+          exact: true,
+        });
+        await expect(types).toHaveAccessibleDescription(
+          "Select each contact type only once.",
+        );
+        await page
+          .getByRole("button", {
+            name: /Contact types.*Select each contact type/,
+          })
+          .click();
+        await expect(types).toBeFocused();
+        await expect(page.getByRole("textbox", { name: "Notes" })).toHaveValue(
+          notes,
+        );
+        await expect(page.getByLabel("Visibility")).toHaveValue("private");
+        await expect(customType).toHaveValue("VENDOR");
+        await phone.fill("+32 2 555 01 22");
+        await save.click();
+        await expect(types).toBeFocused();
+        await expect(phone).not.toHaveAttribute("aria-invalid", "true");
+        await customType.fill("Musician");
+        await save.click();
         await expect(
           page.getByRole("heading", { name, exact: true }),
         ).toBeVisible();
         const id = new URL(page.url()).pathname.split("/").pop()!;
+        expect(
+          (await (await owner.request.get(api + "/" + id)).json()).data,
+        ).toMatchObject({
+          name,
+          notes,
+          visibility: "private",
+          types: ["vendor", "Musician"],
+          methods: [
+            { kind: "phone", label: "Studio", value: "+32 2 555 01 22" },
+          ],
+        });
         const helperPage = await helper.newPage();
         const assertHidden = async () => {
           for (const actor of [helper, coordinator, foreign]) {

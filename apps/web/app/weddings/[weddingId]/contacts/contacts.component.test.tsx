@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ContactView } from "@vowora/contracts";
+import { contactMessages } from "../../../../lib/contact-messages";
 import { ContactDirectory } from "./directory";
 import { ContactEditor } from "./record";
 
@@ -177,3 +178,59 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
   ]);
   expect(screen.getByLabelText("Notes")).toHaveValue("A draft");
 });
+
+it.each(["en", "nl", "fr", "de"] as const)(
+  "identifies the invalid method in %s without changing another method or the draft",
+  async (locale) => {
+    const labels = contactMessages[locale];
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <ContactEditor
+        weddingId={weddingId}
+        locale={locale}
+        contact={{
+          ...contact,
+          notes: "Retain the note",
+          methods: [
+            {
+              kind: "phone",
+              label: "Studio",
+              value: "+32 2 555 11 22",
+              preferred: false,
+            },
+            {
+              kind: "email",
+              label: "Work",
+              value: "musician@example.test",
+              preferred: true,
+            },
+          ],
+        }}
+        canDefineTypes={false}
+      />,
+    );
+    const email = screen.getByRole("textbox", {
+      name: labels.email,
+    });
+    fireEvent.change(email, { target: { value: "bad-address" } });
+    fireEvent.click(screen.getByRole("button", { name: labels.save }));
+    expect(email).toHaveFocus();
+    expect(email).toHaveAccessibleDescription(
+      expect.stringContaining(labels.invalidEmail),
+    );
+    expect(email).toHaveAttribute("aria-invalid", "true");
+    expect(screen.getByRole("textbox", { name: labels.phone })).toHaveValue(
+      "+32 2 555 11 22",
+    );
+    expect(screen.getByLabelText(labels.notes)).toHaveValue("Retain the note");
+    fireEvent.change(
+      screen.getAllByRole("combobox", { name: labels.method })[1],
+      { target: { value: "phone" } },
+    );
+    expect(
+      screen.getAllByRole("textbox", { name: labels.phone })[1],
+    ).not.toHaveAttribute("aria-invalid", "true");
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);

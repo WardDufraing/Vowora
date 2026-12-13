@@ -5,16 +5,25 @@ import {
   useEffect,
   useCallback,
   useSyncExternalStore,
+  type ReactNode,
 } from "react";
 import {
   contactFieldsSchema,
+  updateContactSchema,
   suggestedContactTypes,
   type ContactView,
   type ContactFields,
 } from "@vowora/contracts";
+import type { core } from "zod";
 import { NextIntlClientProvider } from "next-intl";
-import { ConfirmationDialog } from "../../../../components/ui/shared-patterns";
-import { contactMessages } from "../../../../lib/contact-messages";
+import {
+  ConfirmationDialog,
+  FormField,
+} from "../../../../components/ui/shared-patterns";
+import {
+  contactMessages,
+  type ContactMessages,
+} from "../../../../lib/contact-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 import type { AppLocale } from "../../../../i18n/messages";
 import { useWorkspaceNavigationGuard } from "../../../../components/app-shell";
@@ -126,6 +135,88 @@ export function ContactDetail({
 const otherType = (type: string) =>
   !suggestedContactTypes.some((s) => s === type);
 type Method = ContactFields["methods"][number];
+type EditorMethod = Method & { key: number };
+type FieldIssue = { id: string; label: string; message: string };
+
+function ContactFieldGroup({
+  id,
+  label,
+  error,
+  children,
+}: {
+  id: string;
+  label: string;
+  error?: string;
+  children: ReactNode;
+}) {
+  return (
+    <fieldset
+      id={id}
+      data-validation-group
+      tabIndex={-1}
+      aria-invalid={error ? true : undefined}
+      aria-describedby={error ? `${id}-error` : undefined}
+    >
+      <legend>{label}</legend>
+      {error && (
+        <p className="field__error" role="alert" id={`${id}-error`}>
+          {error}
+        </p>
+      )}
+      {children}
+    </fieldset>
+  );
+}
+
+function identifyFieldIssue(
+  issue: core.$ZodIssue,
+  methods: EditorMethod[],
+  labels: ContactMessages,
+): FieldIssue {
+  const [field, index, part] = issue.path;
+  const lengthMessage =
+    issue.code === "too_big"
+      ? labels.textLimit.replace("{max}", String(issue.maximum))
+      : undefined;
+  if (field === "methods") {
+    const method = typeof index === "number" ? methods[index] : undefined;
+    if (method && (part === "label" || part === "value")) {
+      const fieldLabel = part === "label" ? labels.label : labels[method.kind];
+      return {
+        id: `contact-method-${method.key}-${part}`,
+        label: `${labels.method} ${Number(index) + 1} · ${fieldLabel}`,
+        message:
+          lengthMessage ??
+          (part === "label"
+            ? labels.methodLabelRequired
+            : method.kind === "phone"
+              ? labels.invalidPhone
+              : labels.invalidEmail),
+      };
+    }
+    return {
+      id: "contact-methods",
+      label: labels.methods,
+      message: labels.methodLimit,
+    };
+  }
+  if (field === "types")
+    return {
+      id: "contact-types",
+      label: labels.types,
+      message:
+        issue.code === "custom" ? labels.duplicateType : labels.typeLimit,
+    };
+  // These are the remaining editable properties accepted by contactFieldsSchema.
+  const key = field as
+    "name" | "role" | "company" | "address" | "notes" | "visibility";
+  return {
+    id: `contact-${key}`,
+    label: labels[key],
+    message: lengthMessage ?? labels.nameRequired,
+  };
+}
+
 // Server-rendered form values must stay read-only until React has hydrated
 // them. Hydration can otherwise reset the current text selection mid-edit.
 const subscribeToHydration = () => () => {};
@@ -168,11 +259,34 @@ export function ContactEditor({
   );
   const [newType, setNewType] = useState("");
   const [error, setError] = useState<
-    "conflict" | "invalid" | "invalidAppointment" | "saveError" | null
+    "conflict" | "invalid" | "saveError" | null
   >(null);
-  const [typeMissing, setTypeMissing] = useState(false);
-  const [denied, setDenied] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [fieldIssues, setFieldIssues] = useState<FieldIssue[]>([]);
+  const pendingFocus = useRef<string | null>(null);
+  useEffect(() => {
+    if (busy || !pendingFocus.current) return;
+    document.getElementById(pendingFocus.current)?.focus();
+    pendingFocus.current = null;
+  }, [fieldIssues, busy]);
+  const messageFor = (id: string) =>
+    fieldIssues.find((issue) => issue.id === id)?.message;
+  function showFieldIssues(issues: FieldIssue[]) {
+    const unique = [
+      ...new Map(issues.map((issue) => [issue.id, issue])).values(),
+    ];
+    pendingFocus.current = unique[0]?.id ?? null;
+    setError(null);
+    setFieldIssues(unique);
+  }
+  function clearFieldIssues(...ids: string[]) {
+    setFieldIssues((current) =>
+      current.some((issue) => ids.includes(issue.id))
+        ? current.filter((issue) => !ids.includes(issue.id))
+        : current,
+    );
+  }
+  const [denied, setDenied] = useState(false);
   const lock = useRef(false);
   const retry = useRef<{ fingerprint: string; requestId: string } | null>(null);
   const saveRef = useRef(async () => false);
@@ -193,6 +307,8 @@ export function ContactEditor({
   }, [guard, locale]);
   const dirty = () => guard?.setDirty(true);
   function updateMethod(index: number, patch: Partial<Method>) {
+    if (patch.kind)
+      clearFieldIssues(`contact-method-${methods[index].key}-value`);
     setMethods((items) =>
       items.map((item, i) =>
         i === index
@@ -216,16 +332,15 @@ export function ContactEditor({
   }
 
   async function submit(archive: boolean, navigate: boolean) {
-    if (
-      lock.current ||
-      !form.current ||
-      (!archive && !form.current.reportValidity())
-    )
-      return false;
+    if (lock.current || !form.current) return false;
     const data = new FormData(form.current);
     const optional = (key: string) =>
       String(data.get(key) ?? "").trim() || null;
     const pendingType = canDefineTypes ? newType.trim() : "";
+    const appointmentField =
+      visibility === "private"
+        ? { id: "contact-appointments", label: l.appointments }
+        : { id: "contact-visibility", label: l.visibility };
     const fields = contactFieldsSchema.safeParse({
       name: optional("name"),
       role: optional("role"),
@@ -245,10 +360,29 @@ export function ContactEditor({
       ],
       visibility,
     });
-    if (!archive && !fields.success) {
-      setError("invalid");
-      return false;
+    if (!archive) {
+      const issues = fields.success
+        ? []
+        : fields.error.issues.map((issue) =>
+            identifyFieldIssue(issue, methods, l),
+          );
+      if (
+        contact?.isOwner &&
+        !updateContactSchema.shape.appointedMembershipIds.safeParse(
+          appointments,
+        ).success
+      ) {
+        issues.push({
+          ...appointmentField,
+          message: l.appointmentLimit,
+        });
+      }
+      if (issues.length) {
+        showFieldIssues(issues);
+        return false;
+      }
     }
+    setFieldIssues([]);
     const write = fields.success
       ? {
           ...fields.data,
@@ -284,11 +418,14 @@ export function ContactEditor({
       if (!response.ok) {
         if (response.status === 400) {
           const problem = await response.json().catch(() => null);
-          setError(
-            problem?.code === "CONTACT_APPOINTMENT_INVALID"
-              ? "invalidAppointment"
-              : "invalid",
-          );
+          if (problem?.code === "CONTACT_APPOINTMENT_INVALID") {
+            showFieldIssues([
+              {
+                ...appointmentField,
+                message: l.invalidAppointment,
+              },
+            ]);
+          } else setError("invalid");
         } else setError(response.status === 409 ? "conflict" : "saveError");
         return false;
       }
@@ -330,7 +467,7 @@ export function ContactEditor({
     if (!canDefineTypes) {
       lock.current = true;
       setBusy(true);
-      setTypeMissing(false);
+      clearFieldIssues("contact-custom-type");
       try {
         const response = await fetch(
           `/api/v1/weddings/${weddingId}/contacts/search`,
@@ -353,7 +490,13 @@ export function ContactEditor({
           (t) => t.toLowerCase() === term.toLowerCase(),
         );
         if (!match) {
-          setTypeMissing(true);
+          showFieldIssues([
+            {
+              id: "contact-custom-type",
+              label: l.existingType,
+              message: l.noSuchType,
+            },
+          ]);
           return;
         }
         label = match;
@@ -371,6 +514,7 @@ export function ContactEditor({
     )
       setCustom([...custom, label]);
     setNewType("");
+    clearFieldIssues("contact-types");
     dirty();
   }
   async function loadChoices() {
@@ -420,7 +564,15 @@ export function ContactEditor({
         aria-busy={!hydrated || busy}
         className="contact-editor"
         ref={form}
-        onChange={dirty}
+        noValidate
+        onChange={(event) => {
+          dirty();
+          const control = event.target as HTMLElement;
+          clearFieldIssues(
+            control.id,
+            control.closest<HTMLElement>("[data-validation-group]")?.id ?? "",
+          );
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           void submit(false, true);
@@ -430,10 +582,33 @@ export function ContactEditor({
           <legend className="screen-reader-only">
             {contact ? l.edit : l.new}
           </legend>
+          {fieldIssues.length > 1 && (
+            <div className="error-summary" role="alert">
+              <strong>{l.invalid}</strong>
+              <ul>
+                {fieldIssues.map((issue) => (
+                  <li key={issue.id}>
+                    <button
+                      className="button"
+                      type="button"
+                      onClick={() => document.getElementById(issue.id)?.focus()}
+                    >
+                      {issue.label} — {issue.message}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
           {(["name", "role", "company", "address", "notes"] as const).map(
             (key) => (
-              <label key={key}>
-                {l[key]}
+              <FormField
+                key={key}
+                id={`contact-${key}`}
+                label={l[key]}
+                required={key === "name"}
+                error={messageFor(`contact-${key}`)}
+              >
                 {key === "notes" || key === "address" ? (
                   <textarea
                     name={key}
@@ -448,11 +623,14 @@ export function ContactEditor({
                     defaultValue={contact?.[key] ?? ""}
                   />
                 )}
-              </label>
+              </FormField>
             ),
           )}
-          <fieldset>
-            <legend>{l.methods}</legend>
+          <ContactFieldGroup
+            id="contact-methods"
+            label={l.methods}
+            error={messageFor("contact-methods")}
+          >
             {methods.map((method, i) => (
               <fieldset key={method.key}>
                 <legend>
@@ -472,25 +650,31 @@ export function ContactEditor({
                     <option value="email">{l.email}</option>
                   </select>
                 </label>
-                <label>
-                  {l.label}
+                <FormField
+                  id={`contact-method-${method.key}-label`}
+                  label={l.label}
+                  required
+                  error={messageFor(`contact-method-${method.key}-label`)}
+                >
                   <input
-                    required
                     maxLength={64}
                     value={method.label}
                     onChange={(e) => updateMethod(i, { label: e.target.value })}
                   />
-                </label>
-                <label>
-                  {l[method.kind]}
+                </FormField>
+                <FormField
+                  id={`contact-method-${method.key}-value`}
+                  label={l[method.kind]}
+                  required
+                  error={messageFor(`contact-method-${method.key}-value`)}
+                >
                   <input
-                    required
                     type={method.kind === "email" ? "email" : "tel"}
                     maxLength={method.kind === "email" ? 254 : 64}
                     value={method.value}
                     onChange={(e) => updateMethod(i, { value: e.target.value })}
                   />
-                </label>
+                </FormField>
                 <label>
                   <input
                     type="checkbox"
@@ -505,6 +689,11 @@ export function ContactEditor({
                   type="button"
                   className="button"
                   onClick={() => {
+                    clearFieldIssues(
+                      `contact-method-${method.key}-label`,
+                      `contact-method-${method.key}-value`,
+                      "contact-methods",
+                    );
                     setMethods((items) =>
                       items.filter((item) => item.key !== method.key),
                     );
@@ -536,9 +725,12 @@ export function ContactEditor({
                 {l.addMethod}
               </button>
             )}
-          </fieldset>
-          <fieldset>
-            <legend>{l.types}</legend>
+          </ContactFieldGroup>
+          <ContactFieldGroup
+            id="contact-types"
+            label={l.types}
+            error={messageFor("contact-types")}
+          >
             {suggestedContactTypes.map((type) => (
               <label key={type}>
                 <input
@@ -562,14 +754,17 @@ export function ContactEditor({
                 {type}
               </label>
             ))}
-            <label>
-              {canDefineTypes ? l.custom : l.existingType}
+            <FormField
+              id="contact-custom-type"
+              label={canDefineTypes ? l.custom : l.existingType}
+              error={messageFor("contact-custom-type")}
+            >
               <input
                 value={newType}
                 maxLength={64}
                 onChange={(e) => setNewType(e.target.value)}
               />
-            </label>
+            </FormField>
             <button
               type="button"
               className="button"
@@ -578,11 +773,13 @@ export function ContactEditor({
             >
               {canDefineTypes ? l.addType : l.useType}
             </button>
-            {typeMissing && <p role="status">{l.noSuchType}</p>}
-          </fieldset>
+          </ContactFieldGroup>
           {(!contact || contact.isOwner) && (
-            <label>
-              {l.visibility}
+            <FormField
+              id="contact-visibility"
+              label={l.visibility}
+              error={messageFor("contact-visibility")}
+            >
               <select
                 value={visibility}
                 onChange={(e) =>
@@ -592,15 +789,18 @@ export function ContactEditor({
                 <option value="shared">{l.shared}</option>
                 <option value="private">{l.private}</option>
               </select>
-            </label>
+            </FormField>
           )}
           {visibility === "private" &&
             (!contact ? (
               <p>{l.appointLater}</p>
             ) : (
               contact.isOwner && (
-                <fieldset>
-                  <legend>{l.appointments}</legend>
+                <ContactFieldGroup
+                  id="contact-appointments"
+                  label={l.appointments}
+                  error={messageFor("contact-appointments")}
+                >
                   {choices.map((c) => (
                     <label key={c.id}>
                       <input
@@ -624,6 +824,7 @@ export function ContactEditor({
                       className="button"
                       type="button"
                       onClick={() => {
+                        clearFieldIssues("contact-appointments");
                         setAppointments((ids) =>
                           ids.filter((id) =>
                             choices.some((option) => option.id === id),
@@ -644,7 +845,7 @@ export function ContactEditor({
                       {l.morePeople}
                     </button>
                   )}
-                </fieldset>
+                </ContactFieldGroup>
               )
             ))}
           <label>

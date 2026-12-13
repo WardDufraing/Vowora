@@ -2,6 +2,17 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    nameRequired: "Enter a name for this contact.",
+    methodLabelRequired: "Enter a label for this contact method.",
+    invalidPhone:
+      "Enter a phone number with at least one digit. You can also use +, spaces, parentheses, periods and hyphens.",
+    invalidEmail: "Enter a valid email address, such as name@example.com.",
+    duplicateType: "Select each contact type only once.",
+    typeLimit: "Choose up to 32 contact types of 64 characters or fewer.",
+    textLimit: "Use {max} characters or fewer.",
+    methodLimit:
+      "Use up to 40 contact methods and choose at most one as preferred.",
+    appointmentLimit: "Appoint up to 100 people.",
     invalidAppointment:
       "A selected person can no longer be appointed. Remove the selection and try again.",
     existingType: "Existing type",
@@ -72,6 +83,18 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    nameRequired: "Vul een naam in voor dit contact.",
+    methodLabelRequired: "Vul een label in voor dit contactgegeven.",
+    invalidPhone:
+      "Vul een telefoonnummer in met minstens één cijfer. Je kunt ook +, spaties, haakjes, punten en streepjes gebruiken.",
+    invalidEmail:
+      "Vul een geldig e-mailadres in, bijvoorbeeld naam@example.com.",
+    duplicateType: "Selecteer elk contacttype maar één keer.",
+    typeLimit: "Kies maximaal 32 contacttypen van maximaal 64 tekens.",
+    textLimit: "Gebruik maximaal {max} tekens.",
+    methodLimit:
+      "Gebruik maximaal 40 contactgegevens en kies er hoogstens één als voorkeur.",
+    appointmentLimit: "Wijs maximaal 100 personen aan.",
     invalidAppointment:
       "Een geselecteerde persoon kan niet meer worden aangewezen. Verwijder de selectie en probeer opnieuw.",
     existingType: "Bestaand type",
@@ -143,6 +166,19 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    nameRequired: "Saisissez un nom pour ce contact.",
+    methodLabelRequired: "Saisissez un libellé pour cette coordonnée.",
+    invalidPhone:
+      "Saisissez un numéro avec au moins un chiffre. Les espaces, les parenthèses, les points et les signes + et - sont aussi acceptés.",
+    invalidEmail:
+      "Saisissez une adresse e-mail valide, par exemple nom@example.com.",
+    duplicateType: "Sélectionnez chaque type de contact une seule fois.",
+    typeLimit:
+      "Choisissez jusqu’à 32 types de contact de 64 caractères maximum.",
+    textLimit: "Utilisez au maximum {max} caractères.",
+    methodLimit:
+      "Ajoutez jusqu’à 40 coordonnées et choisissez-en une seule comme préférée.",
+    appointmentLimit: "Désignez au maximum 100 personnes.",
     invalidAppointment:
       "Une personne sélectionnée ne peut plus être désignée. Retirez la sélection et réessayez.",
     existingType: "Type existant",
@@ -214,6 +250,20 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    nameRequired: "Geben Sie einen Namen für diesen Kontakt ein.",
+    methodLabelRequired:
+      "Geben Sie eine Bezeichnung für diese Kontaktmöglichkeit ein.",
+    invalidPhone:
+      "Geben Sie eine Telefonnummer mit mindestens einer Ziffer ein. Erlaubt sind auch +, Leerzeichen, Klammern, Punkte und Bindestriche.",
+    invalidEmail:
+      "Geben Sie eine gültige E-Mail-Adresse ein, zum Beispiel name@example.com.",
+    duplicateType: "Wählen Sie jeden Kontakttyp nur einmal aus.",
+    typeLimit:
+      "Wählen Sie bis zu 32 Kontakttypen mit jeweils höchstens 64 Zeichen.",
+    textLimit: "Verwenden Sie höchstens {max} Zeichen.",
+    methodLimit:
+      "Verwenden Sie bis zu 40 Kontaktmöglichkeiten und markieren Sie höchstens eine als bevorzugt.",
+    appointmentLimit: "Geben Sie höchstens 100 Personen frei.",
     invalidAppointment:
       "Eine ausgewählte Person kann nicht mehr freigegeben werden. Entfernen Sie die Auswahl und versuchen Sie es erneut.",
     existingType: "Vorhandener Typ",
