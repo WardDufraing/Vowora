@@ -138,6 +138,7 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(Response.json({ data: { items: [] } }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
     .mockResolvedValueOnce(
       Response.json({ data: { items: [{ ...contact, types: ["Quartet"] }] } }),
     )
@@ -167,9 +168,19 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
     target: { value: "quartet" },
   });
   fireEvent.click(screen.getByRole("button", { name: "Use existing type" }));
+  await screen.findByText(contactMessages.en.typeLookupFailed);
+  const existingType = screen.getByRole("textbox", { name: "Existing type" });
+  expect(existingType).toHaveFocus();
+  expect(existingType).toHaveAccessibleDescription(
+    expect.stringContaining(contactMessages.en.typeLookupFailed),
+  );
+  expect(screen.getByLabelText("Notes")).toHaveValue("A draft");
+  fireEvent.click(screen.getByRole("button", { name: "Use existing type" }));
   expect(
     await screen.findByRole("checkbox", { name: "Quartet" }),
   ).toBeChecked();
+  expect(screen.queryByText(contactMessages.en.typeLookupFailed)).toBeNull();
+  expect(existingType).not.toHaveAttribute("aria-invalid", "true");
   fireEvent.click(screen.getByRole("button", { name: "Save contact" }));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     contactMessages.en.invalidType,
@@ -177,7 +188,7 @@ it("lets a delegated editor reuse a visible custom label and keeps an unrelated 
   const types = screen.getByRole("group", { name: "Contact types" });
   expect(types).toHaveFocus();
   expect(types).toHaveAccessibleDescription(contactMessages.en.invalidType);
-  expect(JSON.parse(fetch.mock.calls[2][1].body).types).toEqual([
+  expect(JSON.parse(fetch.mock.calls[3][1].body).types).toEqual([
     "vendor",
     "Quartet",
   ]);

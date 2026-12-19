@@ -480,6 +480,25 @@ test("workspace contact screens enforce current record access on navigation, sea
         await delegatedPage
           .getByRole("textbox", { name: "Existing type" })
           .fill(chosenType);
+        await delegatedPage.route(
+          "**/contacts/search",
+          (route) => route.fulfill({ status: 503, body: "" }),
+          { times: 1 },
+        );
+        const useExistingType = delegatedPage.getByRole("button", {
+          name: "Use existing type",
+        });
+        const existingTypeInput = delegatedPage.getByRole("textbox", {
+          name: "Existing type",
+        });
+        await useExistingType.click();
+        await expect(existingTypeInput).toBeFocused();
+        await expect(existingTypeInput).toHaveAccessibleDescription(
+          /Could not check this contact type/,
+        );
+        await expect(
+          delegatedPage.getByRole("textbox", { name: "Notes" }),
+        ).toHaveValue(draft);
         await delegatedPage
           .getByRole("button", { name: "Use existing type" })
           .click();
@@ -488,6 +507,15 @@ test("workspace contact screens enforce current record access on navigation, sea
           exact: true,
         });
         await expect(chosen).toBeChecked();
+        await expect(existingTypeInput).not.toHaveAttribute(
+          "aria-invalid",
+          "true",
+        );
+        await expect(
+          delegatedPage.getByText(
+            "Could not check this contact type. Try again.",
+          ),
+        ).toHaveCount(0);
         expect(
           (
             await owner.request.put(api + "/" + typeId, {

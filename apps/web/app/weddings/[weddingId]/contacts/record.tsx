@@ -482,6 +482,14 @@ export function ContactEditor({
         <a href={contactPath(weddingId, locale)}>{l.back}</a>
       </>
     );
+  function showTypeLookupIssue(message: string) {
+    const issue = { id: "contact-custom-type", label: l.existingType, message };
+    pendingFocus.current = issue.id;
+    setFieldIssues((current) => [
+      ...current.filter((other) => other.id !== issue.id),
+      issue,
+    ]);
+  }
   async function addType() {
     const term = newType.trim();
     if (!term || lock.current) return;
@@ -513,18 +521,12 @@ export function ContactEditor({
           (t) => t.toLowerCase() === term.toLowerCase(),
         );
         if (!match) {
-          showFieldIssues([
-            {
-              id: "contact-custom-type",
-              label: l.existingType,
-              message: l.noSuchType,
-            },
-          ]);
+          showTypeLookupIssue(l.noSuchType);
           return;
         }
         label = match;
       } catch {
-        setError("saveError");
+        showTypeLookupIssue(l.typeLookupFailed);
         return;
       } finally {
         lock.current = false;

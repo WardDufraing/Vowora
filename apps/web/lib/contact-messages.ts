@@ -2,6 +2,7 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    typeLookupFailed: "Could not check this contact type. Try again.",
     invalidType:
       "A selected contact type cannot be used. Remove it and try again.",
     nameRequired: "Enter a name for this contact.",
@@ -85,6 +86,8 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    typeLookupFailed:
+      "Dit contacttype kon niet worden gecontroleerd. Probeer het opnieuw.",
     invalidType:
       "Een geselecteerd contacttype kan niet worden gebruikt. Verwijder het en probeer opnieuw.",
     nameRequired: "Vul een naam in voor dit contact.",
@@ -170,6 +173,7 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    typeLookupFailed: "Impossible de vérifier ce type de contact. Réessayez.",
     invalidType:
       "Un type de contact sélectionné ne peut pas être utilisé. Retirez-le et réessayez.",
     nameRequired: "Saisissez un nom pour ce contact.",
@@ -256,6 +260,8 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    typeLookupFailed:
+      "Dieser Kontakttyp konnte nicht geprüft werden. Versuchen Sie es erneut.",
     invalidType:
       "Ein ausgewählter Kontakttyp kann nicht verwendet werden. Entfernen Sie ihn und versuchen Sie es erneut.",
     nameRequired: "Geben Sie einen Namen für diesen Kontakt ein.",
