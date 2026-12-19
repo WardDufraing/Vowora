@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { ContactView } from "@vowora/contracts";
 import { contactMessages } from "../../../../lib/contact-messages";
-import { ContactDirectory } from "./directory";
+import { ContactDirectory, ContactResults } from "./directory";
 import { ContactEditor } from "./record";
 
 const guard = vi.hoisted(() => ({
@@ -239,3 +239,63 @@ it.each(["en", "nl", "fr", "de"] as const)(
     expect(fetch).not.toHaveBeenCalled();
   },
 );
+
+it.each(["en", "nl", "fr", "de"] as const)(
+  "selects a typed suggested label in %s without looking up a custom type",
+  async (locale) => {
+    const labels = contactMessages[locale];
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <ContactEditor
+        weddingId={weddingId}
+        locale={locale}
+        contact={{ ...contact, types: [] }}
+        canDefineTypes={false}
+      />,
+    );
+    const vendor = screen.getByRole("checkbox", { name: labels.vendor });
+    const input = screen.getByRole("textbox", { name: labels.existingType });
+    expect(vendor).not.toBeChecked();
+    for (const label of [labels.vendor.toLocaleUpperCase(locale), "vendor"]) {
+      fireEvent.change(input, { target: { value: label } });
+      fireEvent.click(screen.getByRole("button", { name: labels.useType }));
+      expect(vendor).toBeChecked();
+      expect(vendor).toHaveFocus();
+      expect(input).toHaveValue("");
+    }
+    expect(fetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: labels.save }));
+    await screen.findByRole("alert");
+    expect(JSON.parse(fetch.mock.calls[0][1].body).types).toEqual(["vendor"]);
+  },
+);
+
+it("fetches the nearest nonempty directory page with the original filters after an empty continuation", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(
+      Response.json({ data: { items: [], nextCursor: null } }),
+    )
+    .mockResolvedValueOnce(
+      Response.json({ data: { items: [contact], nextCursor: null } }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <ContactResults
+      weddingId={weddingId}
+      locale="en"
+      filters={{ search: "Shared", type: "vendor" }}
+      initialCursors={["page-two", "page-three"]}
+    />,
+  );
+  expect(await screen.findByRole("link", { name: contact.name })).toBeVisible();
+  expect(
+    fetch.mock.calls.map(([, options]) => JSON.parse(options.body)),
+  ).toEqual([
+    { search: "Shared", type: "vendor", cursor: "page-three", limit: 30 },
+    { search: "Shared", type: "vendor", cursor: "page-two", limit: 30 },
+  ]);
+});

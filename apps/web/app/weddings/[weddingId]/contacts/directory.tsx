@@ -19,20 +19,29 @@ export function typeLabel(value: string, labels: ContactMessages) {
   return suggested ? labels[suggested] : value;
 }
 
+export function suggestedTypeForInput(value: string, locale: AppLocale) {
+  const input = value.trim().toLocaleLowerCase(locale);
+  const labels = contactMessages[locale];
+  return suggestedContactTypes.find(
+    (type) =>
+      type === input || labels[type].toLocaleLowerCase(locale) === input,
+  );
+}
+
 export function contactPath(weddingId: string, locale: AppLocale, record = "") {
   return `/weddings/${weddingId}/contacts${record ? "/" + record : ""}${locale === "en" ? "" : "?locale=" + locale}`;
 }
 
 type Filters = { search?: string; type?: string; duplicateOf?: string };
 
-// Keep only the submitted controls and opaque cursor in tab memory. Full
+// Keep only the submitted controls and opaque page cursors in tab memory. Full
 // document navigation (including sign-out) discards this context and no
 // contact result or private search term is written to the URL or storage.
 type DirectoryReturn = {
   contactId: string;
   scope: string;
   filters: Filters;
-  cursor: string;
+  cursors: string[];
   typeText: string;
   scrollY: number;
 };
@@ -92,8 +101,8 @@ export function ContactDirectory({
       scrollToRestore.current = undefined;
     }
   }, []);
-  const [initialCursor, setInitialCursor] = useState(
-    returnContext?.cursor ?? "",
+  const [initialCursors, setInitialCursors] = useState(
+    returnContext?.cursors ?? [],
   );
   const [filters, setFilters] = useState<Filters>(returnContext?.filters ?? {});
   const [revision, setRevision] = useState(0);
@@ -117,17 +126,12 @@ export function ContactDirectory({
         className="contact-filters"
         onSubmit={(event) => {
           event.preventDefault();
-          setInitialCursor("");
+          setInitialCursors([]);
           setRevision((current) => current + 1);
           setFilters({
             search: search.trim() || undefined,
             type:
-              suggestedContactTypes.find(
-                (t) =>
-                  labels[t].toLocaleLowerCase(locale) ===
-                  type.trim().toLocaleLowerCase(locale),
-              ) ??
-              (type.trim() || undefined),
+              suggestedTypeForInput(type, locale) ?? (type.trim() || undefined),
           });
         }}
       >
@@ -164,7 +168,7 @@ export function ContactDirectory({
             className="button"
             type="button"
             onClick={() => {
-              setInitialCursor("");
+              setInitialCursors([]);
               setType("");
               setSearch("");
               setFilters({});
@@ -179,14 +183,14 @@ export function ContactDirectory({
         weddingId={weddingId}
         locale={locale}
         filters={filters}
-        initialCursor={initialCursor}
+        initialCursors={initialCursors}
         onResultsReady={restoreScroll}
-        onOpenRecord={(cursor, contactId) => {
+        onOpenRecord={(cursors, contactId) => {
           directoryReturn = {
             scope: directoryScope,
             contactId,
             filters,
-            cursor,
+            cursors,
             scrollY: window.scrollY,
             typeText: filters.type ? typeLabel(filters.type, labels) : "",
           };
@@ -209,7 +213,7 @@ export function ContactResults({
   locale,
   filters,
   onSourceInvalidated,
-  initialCursor = "",
+  initialCursors = [],
   onResultsReady,
   onOpenRecord,
 }: {
@@ -217,26 +221,43 @@ export function ContactResults({
   locale: AppLocale;
   filters: Filters;
   onSourceInvalidated?: () => void;
-  initialCursor?: string;
+  initialCursors?: string[];
   onResultsReady?: () => void;
-  onOpenRecord?: (cursor: string, contactId: string) => void;
+  onOpenRecord?: (cursors: string[], contactId: string) => void;
 }) {
-  const [query, setQuery] = useState({ cursor: initialCursor, attempt: 0 });
+  // Remember only previously authorized page positions. An emptied last page
+  // can return to its nearest predecessor, fetching that page again.
+  const [query, setQuery] = useState({ cursors: initialCursors, attempt: 0 });
+  const cursor = query.cursors.at(-1) ?? "";
+  const previous = useCallback(
+    () =>
+      setQuery((current) => ({
+        cursors: current.cursors.slice(0, -1),
+        attempt: current.attempt + 1,
+      })),
+    [],
+  );
   const navigate = useCallback(
     (cursor: string) =>
-      setQuery((previous) => ({ cursor, attempt: previous.attempt + 1 })),
+      setQuery((current) => ({
+        cursors: cursor ? [...current.cursors, cursor] : [],
+        attempt: current.attempt + 1,
+      })),
     [],
   );
   return (
     <ResultPage
-      key={JSON.stringify(query)}
+      key={JSON.stringify([cursor, query.attempt])}
       weddingId={weddingId}
       locale={locale}
       filters={filters}
-      onOpenRecord={onOpenRecord}
+      onOpenRecord={
+        onOpenRecord ? (id) => onOpenRecord(query.cursors, id) : undefined
+      }
       onResultsReady={onResultsReady}
       onSourceInvalidated={onSourceInvalidated}
-      cursor={query.cursor}
+      cursor={cursor}
+      previous={previous}
       navigate={navigate}
     />
   );
@@ -250,6 +271,7 @@ function ResultPage({
   onResultsReady,
   onOpenRecord,
   cursor,
+  previous,
   navigate,
 }: {
   weddingId: string;
@@ -257,9 +279,10 @@ function ResultPage({
   filters: Filters;
   onSourceInvalidated?: () => void;
   onResultsReady?: () => void;
-  onOpenRecord?: (cursor: string, contactId: string) => void;
+  onOpenRecord?: (contactId: string) => void;
   cursor: string;
   navigate: (cursor: string) => void;
+  previous: () => void;
 }) {
   const labels = contactMessages[locale];
   const [result, setResult] = useState<Page | "denied" | "failed" | null>(null);
@@ -305,7 +328,9 @@ function ResultPage({
         return;
       }
       const { data } = (await response.json()) as { data: Page };
-      if (!request.signal.aborted) setResult(data);
+      if (request.signal.aborted) return;
+      if (cursor && !duplicateOf && data.items.length === 0) previous();
+      else setResult(data);
     }
     void load().catch(() => {
       if (!request.signal.aborted) setResult("failed");
@@ -317,6 +342,7 @@ function ResultPage({
     type,
     duplicateOf,
     cursor,
+    previous,
     navigate,
     onSourceInvalidated,
   ]);
@@ -342,7 +368,7 @@ function ResultPage({
               {onOpenRecord ? (
                 <Link
                   prefetch={false}
-                  onNavigate={() => onOpenRecord(cursor, item.id)}
+                  onNavigate={() => onOpenRecord(item.id)}
                   href={contactPath(weddingId, locale, item.id)}
                 >
                   {item.name}

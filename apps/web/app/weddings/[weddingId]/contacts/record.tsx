@@ -36,6 +36,7 @@ import {
   ContactResults,
   contactPath,
   typeLabel,
+  suggestedTypeForInput,
 } from "./directory";
 
 type Props = { weddingId: string; locale: AppLocale; contact: ContactView };
@@ -260,6 +261,19 @@ export function ContactEditor({
   const [custom, setCustom] = useState(
     () => contact?.types.filter(otherType) ?? [],
   );
+  const [suggestedTypes, setSuggestedTypes] = useState(() =>
+    suggestedContactTypes.filter((type) => contact?.types.includes(type)),
+  );
+  function selectSuggestedType(
+    type: (typeof suggestedContactTypes)[number],
+    selected: boolean,
+  ) {
+    setSuggestedTypes((current) =>
+      suggestedContactTypes.filter((option) =>
+        option === type ? selected : current.includes(option),
+      ),
+    );
+  }
   const [newType, setNewType] = useState("");
   const [error, setError] = useState<
     "conflict" | "invalid" | "saveError" | null
@@ -340,7 +354,9 @@ export function ContactEditor({
     const data = new FormData(form.current);
     const optional = (key: string) =>
       String(data.get(key) ?? "").trim() || null;
-    const pendingType = canDefineTypes ? newType.trim() : "";
+    const pendingType = canDefineTypes
+      ? (suggestedTypeForInput(newType, locale) ?? newType.trim())
+      : "";
     const appointmentField =
       visibility === "private"
         ? { id: "contact-appointments", label: l.appointments }
@@ -443,8 +459,7 @@ export function ContactEditor({
           locale,
           archive ? undefined : record.id,
         );
-        if (guard && keepDirectory && !archive)
-          guard.replaceAfterSave(target, "client");
+        if (guard && keepDirectory) guard.replaceAfterSave(target, "client");
         else if (guard) guard.replaceAfterSave(target);
         else window.location.replace(target);
       }
@@ -470,8 +485,9 @@ export function ContactEditor({
   async function addType() {
     const term = newType.trim();
     if (!term || lock.current) return;
+    const suggested = suggestedTypeForInput(term, locale);
     let label = term;
-    if (!canDefineTypes) {
+    if (!suggested && !canDefineTypes) {
       lock.current = true;
       setBusy(true);
       clearFieldIssues("contact-custom-type");
@@ -515,7 +531,10 @@ export function ContactEditor({
         setBusy(false);
       }
     }
-    if (
+    if (suggested) {
+      selectSuggestedType(suggested, true);
+      document.getElementById(`contact-type-${suggested}`)?.focus();
+    } else if (
       !custom.some((t) => t.toLowerCase() === label.toLowerCase()) &&
       otherType(label)
     )
@@ -743,8 +762,12 @@ export function ContactEditor({
                 <input
                   type="checkbox"
                   name="types"
+                  id={`contact-type-${type}`}
                   value={type}
-                  defaultChecked={contact?.types.includes(type)}
+                  checked={suggestedTypes.includes(type)}
+                  onChange={(event) =>
+                    selectSuggestedType(type, event.target.checked)
+                  }
                 />
                 {l[type]}
               </label>

@@ -197,10 +197,17 @@ test("workspace contact screens enforce current record access on navigation, sea
           .getByRole("textbox", { name: "Label", exact: true })
           .fill("Studio");
         await phone.fill("call office");
-        await page
-          .getByRole("checkbox", { name: "Vendor", exact: true })
-          .check();
+        const vendorType = page.getByRole("checkbox", {
+          name: "Vendor",
+          exact: true,
+        });
+        await expect(vendorType).not.toBeChecked();
         const customType = page.getByRole("textbox", { name: "Other types" });
+        await customType.fill("vEnDoR");
+        await page.getByRole("button", { name: "Add a type" }).click();
+        await expect(vendorType).toBeChecked();
+        await expect(vendorType).toBeFocused();
+        await expect(customType).toHaveValue("");
         await customType.fill("VENDOR");
         const save = page.getByRole("button", { name: "Save contact" });
         await save.click();
@@ -332,14 +339,44 @@ test("workspace contact screens enforce current record access on navigation, sea
           expect(await editPage.content()).not.toContain(value);
         }
 
+        const deniedSearch = helperPage.waitForResponse((response) =>
+          response.url().endsWith("/contacts/search"),
+        );
+        const deniedDetail = helperPage.waitForResponse(
+          (response) =>
+            response.request().resourceType() === "document" &&
+            new URL(response.url()).pathname === path + "/" + id,
+        );
+        const deniedDetailLoaded = helperPage.waitForEvent("load");
         await helperPage
           .getByRole("button", { name: "Possible duplicates" })
           .click();
+        const [searchResponse, detailResponse] = await Promise.all([
+          deniedSearch,
+          deniedDetail,
+          deniedDetailLoaded,
+        ]);
+        expect(searchResponse.status()).toBe(403);
+        // Chromium can discard the prior document's XHR body when it reloads.
+        // Check the same request and credentials through the API session too.
+        const deniedQuery = searchResponse.request().postDataJSON();
+        expect(deniedQuery.duplicateOf).toBe(id);
+        const duplicateApi = await helper.request.post(api + "/search", {
+          headers: { origin: base },
+          data: deniedQuery,
+        });
+        expect(duplicateApi.status()).toBe(403);
         await expect(
           helperPage.getByRole("main").getByRole("alert"),
         ).toHaveText("These contacts are unavailable.");
-        await expect.poll(() => helperPage.content()).not.toContain(notes);
-        expect(await helperPage.content()).not.toContain(name);
+        for (const body of [
+          await duplicateApi.text(),
+          await detailResponse.text(),
+          await helperPage.content(),
+        ]) {
+          expect(body).not.toContain(notes);
+          expect(body).not.toContain(name);
+        }
         await helperPage.reload();
         await expect(
           helperPage.getByRole("main").getByRole("alert"),
@@ -881,6 +918,98 @@ test("workspace contact screens enforce current record access on navigation, sea
         await helperPage.getByRole("link", { name: "All contacts" }).click();
         await expect(helperPage.getByRole("searchbox")).toHaveValue("");
         await expect(helperPage.getByLabel("Filter by type")).toHaveValue("");
+
+        // A filtered directory return after archive keeps its position while rows remain.
+        // If the final page empties, fetch its predecessor under the current session.
+        const extraName = "Candidate archive " + randomUUID();
+        await make({ ...fields, name: extraName });
+        await page.goto(path);
+        await page.setViewportSize({ width: 390, height: 390 });
+        await page.getByRole("searchbox").fill("Candidate");
+        await page.getByLabel("Filter by type").fill("Vendor");
+        await page.getByRole("button", { name: "Search", exact: true }).click();
+        await page.getByRole("button", { name: "Next page" }).click();
+        for (const [index, archivedName] of [
+          currentName,
+          extraName,
+        ].entries()) {
+          const selected = page.getByRole("link", {
+            name: archivedName,
+            exact: true,
+          });
+          // Pointer activation can scroll the link further into view. Capture
+          // the departure offset from the same click that opens the record.
+          const [scrollY] = await Promise.all([
+            selected.evaluate(
+              (link) =>
+                new Promise<number>((resolve) =>
+                  link.addEventListener(
+                    "click",
+                    () => resolve(window.scrollY),
+                    { once: true, capture: true },
+                  ),
+                ),
+            ),
+            selected.click(),
+          ]);
+          expect(scrollY).toBeGreaterThan(0);
+          await page.getByRole("link", { name: "Edit contact" }).click();
+          await page.getByRole("button", { name: "Archive contact" }).click();
+          const refreshedPage = (hasCursor: boolean) =>
+            page.waitForResponse((response) => {
+              if (!response.url().endsWith("/contacts/search")) return false;
+              const query = response.request().postDataJSON();
+              return (
+                query.search === "Candidate" &&
+                query.type === "vendor" &&
+                Boolean(query.cursor) === hasCursor
+              );
+            });
+          const refreshedLast = refreshedPage(true);
+          const refreshedPrevious =
+            index === 1 ? refreshedPage(false) : undefined;
+          await page
+            .getByRole("dialog")
+            .getByRole("button", { name: "Confirm archive" })
+            .click();
+          const response = await refreshedLast;
+          expect(response.status()).toBe(200);
+          const lastPage = (await response.json()).data.items;
+          if (refreshedPrevious) {
+            expect(lastPage).toEqual([]);
+            const previousResponse = await refreshedPrevious;
+            expect(previousResponse.status()).toBe(200);
+            expect((await previousResponse.json()).data.items).toHaveLength(30);
+            await expect(
+              page.getByRole("link", { name: "Candidate 0", exact: true }),
+            ).toBeVisible();
+            await expect(
+              page.getByRole("button", { name: "First page" }),
+            ).toHaveCount(0);
+          } else {
+            expect(lastPage).toHaveLength(1);
+            await expect(
+              page.getByRole("link", { name: extraName }),
+            ).toBeVisible();
+            await expect(
+              page.getByRole("button", { name: "First page" }),
+            ).toBeVisible();
+          }
+          await expect(page.getByRole("searchbox")).toHaveValue("Candidate");
+          await expect(page.getByLabel("Filter by type")).toHaveValue("Vendor");
+          await expect(
+            page.getByRole("link", { name: archivedName }),
+          ).toHaveCount(0);
+          // Removing a row can shorten the page below its previous offset.
+          const maxOffset = await page.evaluate(() => {
+            const root = document.scrollingElement!;
+            return root.scrollHeight - root.clientHeight;
+          });
+          await expect
+            .poll(() => page.evaluate(() => window.scrollY))
+            .toBe(Math.min(scrollY, maxOffset));
+          expect(page.url()).not.toContain("Candidate");
+        }
 
         // A selected person's eligibility can change while the owner edits.
         // This is a validation failure for the choice, not a loss of source Edit.
