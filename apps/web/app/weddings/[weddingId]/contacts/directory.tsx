@@ -258,6 +258,9 @@ export function ContactResults({
       onSourceInvalidated={onSourceInvalidated}
       cursor={cursor}
       previous={previous}
+      retry={() =>
+        setQuery((current) => ({ ...current, attempt: current.attempt + 1 }))
+      }
       navigate={navigate}
     />
   );
@@ -272,6 +275,7 @@ function ResultPage({
   onOpenRecord,
   cursor,
   previous,
+  retry,
   navigate,
 }: {
   weddingId: string;
@@ -283,6 +287,7 @@ function ResultPage({
   cursor: string;
   navigate: (cursor: string) => void;
   previous: () => void;
+  retry: () => void;
 }) {
   const labels = contactMessages[locale];
   const [result, setResult] = useState<Page | "denied" | "failed" | null>(null);
@@ -354,7 +359,10 @@ function ResultPage({
     return (
       <>
         <p role="alert">{labels[result]}</p>
-        <button className="button" onClick={() => navigate("")}>
+        <button
+          className="button"
+          onClick={result === "denied" ? () => navigate("") : retry}
+        >
           {labels.retry}
         </button>
       </>

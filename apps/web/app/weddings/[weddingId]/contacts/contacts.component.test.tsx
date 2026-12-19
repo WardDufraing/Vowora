@@ -351,3 +351,104 @@ it("fetches the nearest nonempty directory page with the original filters after 
     { search: "Shared", type: "vendor", cursor: "page-two", limit: 30 },
   ]);
 });
+
+it.each(["directory", "duplicates"] as const)(
+  "retries the identical continuation after a temporary %s read failure",
+  async (source) => {
+    const page = (name: string, nextCursor: string | null) =>
+      Response.json({ data: { items: [{ ...contact, name }], nextCursor } });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(page("First result", "page-two"));
+    if (source === "directory")
+      fetch.mockResolvedValueOnce(new Response(null, { status: 503 }));
+    else fetch.mockRejectedValueOnce(new TypeError("Network unavailable"));
+    fetch.mockResolvedValueOnce(page("Second result", null));
+    vi.stubGlobal("fetch", fetch);
+    const filters =
+      source === "directory"
+        ? { search: "studio", type: "vendor" }
+        : { duplicateOf: contact.id };
+    const invalidated = vi.fn();
+    render(
+      <ContactResults
+        weddingId={weddingId}
+        locale="en"
+        filters={filters}
+        onSourceInvalidated={invalidated}
+      />,
+    );
+    fireEvent.click(await screen.findByRole("button", { name: "Next page" }));
+    await screen.findByRole("alert");
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(
+      await screen.findByRole("link", { name: "Second result" }),
+    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "First page" })).toBeEnabled();
+    expect(
+      fetch.mock.calls.map(([, options]) => JSON.parse(options.body)),
+    ).toEqual([
+      { ...filters, limit: 30 },
+      { ...filters, cursor: "page-two", limit: 30 },
+      { ...filters, cursor: "page-two", limit: 30 },
+    ]);
+    expect(invalidated).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["type", "appointees"] as const)(
+  "labels a pending %s read separately from saving the contact",
+  async (operation) => {
+    const labels = contactMessages.en;
+    let finish!: (response: Response) => void;
+    const fetch = vi.fn().mockImplementation(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+    vi.stubGlobal("fetch", fetch);
+    const editable = {
+      ...contact,
+      isOwner: true,
+      appointmentOptions: [],
+      appointedMembershipIds: [],
+      nextAppointmentOffset: 1,
+    };
+    render(
+      <ContactEditor
+        weddingId={weddingId}
+        locale="en"
+        contact={editable}
+        canDefineTypes={false}
+      />,
+    );
+    if (operation === "type")
+      fireEvent.change(screen.getByLabelText(labels.existingType), {
+        target: { value: "Quartet" },
+      });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: operation === "type" ? labels.useType : labels.morePeople,
+      }),
+    );
+    const pendingLabel =
+      operation === "type" ? labels.checkingType : labels.loadingPeople;
+    expect(screen.getByRole("button", { name: pendingLabel })).toBeDisabled();
+    const saveButton = screen.getByRole("button", { name: labels.save });
+    expect(saveButton).toBeDisabled();
+    expect(screen.queryByRole("button", { name: labels.saving })).toBeNull();
+    finish(
+      operation === "type"
+        ? Response.json({ data: { items: [{ types: ["Quartet"] }] } })
+        : Response.json({ data: { ...editable, nextAppointmentOffset: null } }),
+    );
+    await waitFor(() => expect(saveButton).toBeEnabled());
+    expect(screen.queryByRole("button", { name: pendingLabel })).toBeNull();
+    fireEvent.click(saveButton);
+    expect(screen.getByRole("button", { name: labels.saving })).toBeDisabled();
+    finish(new Response(null, { status: 409 }));
+    await screen.findByRole("alert");
+    expect(screen.getByRole("button", { name: labels.save })).toBeEnabled();
+  },
+);

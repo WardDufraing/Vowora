@@ -276,9 +276,12 @@ export function ContactEditor({
   }
   const [newType, setNewType] = useState("");
   const [error, setError] = useState<
-    "conflict" | "invalid" | "saveError" | null
+    "conflict" | "invalid" | "saveError" | "peopleLoadFailed" | null
   >(null);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<
+    "saving" | "archiving" | "checkingType" | "loadingPeople" | null
+  >(null);
+  const busy = pending !== null;
   const [fieldIssues, setFieldIssues] = useState<FieldIssue[]>([]);
   const pendingFocus = useRef<string | null>(null);
   useEffect(() => {
@@ -420,7 +423,7 @@ export function ContactEditor({
         ? { ...write, expectedVersion: contact.version }
         : { ...write, requestId: retry.current!.requestId };
     lock.current = true;
-    setBusy(true);
+    setPending(archive ? "archiving" : "saving");
     setError(null);
     try {
       const response = await fetch(endpoint, {
@@ -469,7 +472,7 @@ export function ContactEditor({
       return false;
     } finally {
       lock.current = false;
-      setBusy(false);
+      setPending(null);
     }
   }
   useEffect(() => {
@@ -497,7 +500,7 @@ export function ContactEditor({
     let label = term;
     if (!suggested && !canDefineTypes) {
       lock.current = true;
-      setBusy(true);
+      setPending("checkingType");
       clearFieldIssues("contact-custom-type");
       try {
         const response = await fetch(
@@ -530,7 +533,7 @@ export function ContactEditor({
         return;
       } finally {
         lock.current = false;
-        setBusy(false);
+        setPending(null);
       }
     }
     if (suggested) {
@@ -548,7 +551,7 @@ export function ContactEditor({
   async function loadChoices() {
     if (offset == null || lock.current) return;
     lock.current = true;
-    setBusy(true);
+    setPending("loadingPeople");
     setError(null);
     try {
       const response = await fetch(
@@ -577,10 +580,10 @@ export function ContactEditor({
       ]);
       setOffset(data.nextAppointmentOffset);
     } catch {
-      setError("saveError");
+      setError("peopleLoadFailed");
     } finally {
       lock.current = false;
-      setBusy(false);
+      setPending(null);
     }
   }
   return (
@@ -803,7 +806,11 @@ export function ContactEditor({
               disabled={!newType.trim()}
               onClick={() => void addType()}
             >
-              {canDefineTypes ? l.addType : l.useType}
+              {pending === "checkingType"
+                ? l.checkingType
+                : canDefineTypes
+                  ? l.addType
+                  : l.useType}
             </button>
           </ContactFieldGroup>
           {(!contact || contact.isOwner) && (
@@ -874,7 +881,9 @@ export function ContactEditor({
                       type="button"
                       onClick={() => void loadChoices()}
                     >
-                      {l.morePeople}
+                      {pending === "loadingPeople"
+                        ? l.loadingPeople
+                        : l.morePeople}
                     </button>
                   )}
                 </ContactFieldGroup>
@@ -905,7 +914,7 @@ export function ContactEditor({
             </p>
           )}
           <button className="button button--primary" type="submit">
-            {busy ? l.saving : l.save}
+            {pending === "saving" ? l.saving : l.save}
           </button>{" "}
           <ContactNavigationLink href={back} keepDirectory={keepDirectory}>
             {l.cancel}
@@ -915,7 +924,7 @@ export function ContactEditor({
               <ConfirmationDialog
                 title={l.archive}
                 description={l.archiveHint}
-                triggerLabel={l.archive}
+                triggerLabel={pending === "archiving" ? l.archiving : l.archive}
                 cancelLabel={l.cancel}
                 confirmLabel={l.confirm}
                 risk="destructive"

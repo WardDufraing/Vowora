@@ -2,6 +2,10 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    checkingType: "Checking contact type…",
+    loadingPeople: "Loading more people…",
+    archiving: "Archiving…",
+    peopleLoadFailed: "Could not load more people. Try again.",
     typeLookupFailed: "Could not check this contact type. Try again.",
     invalidType:
       "A selected contact type cannot be used. Remove it and try again.",
@@ -86,6 +90,10 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    checkingType: "Contacttype controleren…",
+    loadingPeople: "Meer personen laden…",
+    archiving: "Archiveren…",
+    peopleLoadFailed: "Meer personen laden is mislukt. Probeer het opnieuw.",
     typeLookupFailed:
       "Dit contacttype kon niet worden gecontroleerd. Probeer het opnieuw.",
     invalidType:
@@ -173,6 +181,11 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    checkingType: "Vérification du type de contact…",
+    loadingPeople: "Chargement des personnes…",
+    archiving: "Archivage…",
+    peopleLoadFailed:
+      "Impossible de charger davantage de personnes. Réessayez.",
     typeLookupFailed: "Impossible de vérifier ce type de contact. Réessayez.",
     invalidType:
       "Un type de contact sélectionné ne peut pas être utilisé. Retirez-le et réessayez.",
@@ -260,6 +273,11 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    checkingType: "Kontakttyp wird geprüft…",
+    loadingPeople: "Weitere Personen werden geladen…",
+    archiving: "Wird archiviert…",
+    peopleLoadFailed:
+      "Weitere Personen konnten nicht geladen werden. Versuchen Sie es erneut.",
     typeLookupFailed:
       "Dieser Kontakttyp konnte nicht geprüft werden. Versuchen Sie es erneut.",
     invalidType:
