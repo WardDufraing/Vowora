@@ -1,5 +1,6 @@
 "use client";
 
+import { registerShellHistoryGuard } from "../lib/workspace-history";
 import * as Dialog from "@radix-ui/react-dialog";
 import {
   CalendarDays,
@@ -65,12 +66,15 @@ interface NavigationGuardLabels {
   readonly saveFailed: string;
 }
 
+export type GuardSaveResult = boolean | { invalidFieldId: string };
+
 interface WorkspaceNavigationGuard {
   readonly register: (input: {
-    readonly save: () => Promise<boolean>;
+    readonly save: () => Promise<GuardSaveResult>;
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
+  readonly replaceAfterSave: (href: string, navigation?: "client") => void;
 }
 
 const NavigationGuardContext = createContext<WorkspaceNavigationGuard | null>(
@@ -326,7 +330,7 @@ export function AppShell({
   readonly model: WeddingShellNavigation;
   readonly children: React.ReactNode;
 }) {
-  const router = useRouter();
+  const { push, replace } = useRouter();
   const [collapsed, setCollapsed] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [pendingNavigation, setPendingNavigation] = useState<
@@ -337,9 +341,21 @@ export function AppShell({
   const [savingNavigation, setSavingNavigation] = useState(false);
   const [navigationSaveFailed, setNavigationSaveFailed] = useState(false);
   const [guardLabels, setGuardLabels] = useState(defaultNavigationGuardLabels);
-  const saveRef = useRef<(() => Promise<boolean>) | null>(null);
+  const saveRef = useRef<(() => Promise<GuardSaveResult>) | null>(null);
   const historyGuardRef = useRef(false);
   const bypassHistoryRef = useRef(false);
+  const guardedUrl = useRef("");
+  useEffect(
+    () =>
+      registerShellHistoryGuard(
+        () =>
+          guardedUrl.current === window.location.href &&
+          (historyGuardRef.current || bypassHistoryRef.current),
+      ),
+    [],
+  );
+
+  const invalidFieldRef = useRef<string | null>(null);
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const register = useCallback<WorkspaceNavigationGuard["register"]>(
     (input) => {
@@ -352,10 +368,36 @@ export function AppShell({
     },
     [],
   );
-  const guard = useMemo(() => ({ register, setDirty }), [register]);
+  const afterGuardEntry = useCallback((navigate: () => void) => {
+    setDirty(false);
+    if (!historyGuardRef.current) {
+      window.setTimeout(navigate, 0);
+      return;
+    }
+    // Remove the guard's synthetic history entry before fetching the updated record.
+    historyGuardRef.current = false;
+    bypassHistoryRef.current = true;
+    window.addEventListener("popstate", navigate, { once: true });
+    window.history.back();
+  }, []);
+  const replaceAfterSave = useCallback<
+    WorkspaceNavigationGuard["replaceAfterSave"]
+  >(
+    (href, navigation) =>
+      afterGuardEntry(() => {
+        if (navigation === "client") replace(href);
+        else window.location.replace(href);
+      }),
+    [afterGuardEntry, replace],
+  );
+  const guard = useMemo(
+    () => ({ register, setDirty, replaceAfterSave }),
+    [register, replaceAfterSave],
+  );
 
   useEffect(() => {
     if (dirty && !historyGuardRef.current) {
+      guardedUrl.current = window.location.href;
       window.history.pushState(
         { ...window.history.state, voworaUnsavedGuard: true },
         "",
@@ -439,15 +481,10 @@ export function AppShell({
         historyGuardRef.current = false;
         window.history.go(-2);
       } else {
-        if (historyGuardRef.current) {
-          bypassHistoryRef.current = true;
-          window.history.back();
-        }
-        historyGuardRef.current = false;
-        window.setTimeout(() => router.push(pending.href), 0);
+        afterGuardEntry(() => push(pending.href));
       }
     },
-    [router],
+    [afterGuardEntry, push],
   );
   const saveAndProceed = useCallback(async () => {
     if (!pendingNavigation || !saveRef.current) return;
@@ -455,7 +492,11 @@ export function AppShell({
     setNavigationSaveFailed(false);
     const saved = await saveRef.current();
     setSavingNavigation(false);
-    if (saved) proceed(pendingNavigation);
+    if (typeof saved === "object") {
+      // The form's identified field becomes reachable after the modal closes.
+      invalidFieldRef.current = saved.invalidFieldId;
+      setPendingNavigation(null);
+    } else if (saved) proceed(pendingNavigation);
     else setNavigationSaveFailed(true);
   }, [pendingNavigation, proceed]);
   const primaryMobile = selectMobilePrimaryDestinations(model.destinations);
@@ -558,7 +599,11 @@ export function AppShell({
             className="dialog__content"
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              returnFocusRef.current?.focus();
+              const invalidField =
+                invalidFieldRef.current &&
+                document.getElementById(invalidFieldRef.current);
+              invalidFieldRef.current = null;
+              (invalidField || returnFocusRef.current)?.focus();
             }}
           >
             <Dialog.Title>{guardLabels.title}</Dialog.Title>

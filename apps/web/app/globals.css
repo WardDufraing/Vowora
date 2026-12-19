@@ -1407,3 +1407,70 @@ body:has(.app-shell) .app-preferences {
   border-radius: 0.5rem;
   z-index: 21;
 }
+
+.contact-screen {
+  max-width: 62rem;
+  overflow-wrap: anywhere;
+}
+.contact-screen header,
+.contact-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 1rem;
+  margin-block: 1rem;
+}
+.contact-screen h1 {
+  flex: 1 1 15rem;
+}
+.contact-screen label {
+  display: grid;
+  gap: 0.3rem;
+}
+.contact-screen label:has(input[type="checkbox"]) {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.contact-screen :is(input:not([type="checkbox"]), select, textarea) {
+  font: inherit;
+  color: inherit;
+  background: var(--card);
+  padding: 0.6rem;
+  border: 1px solid currentColor;
+  border-radius: 0.35rem;
+  min-width: 0;
+  max-width: 100%;
+}
+.contact-editor {
+  max-width: 44rem;
+}
+.contact-editor fieldset {
+  display: grid;
+  min-width: 0;
+  gap: 0.75rem;
+  padding: 1rem;
+  border: 1px solid var(--border);
+}
+.contact-editor button {
+  justify-self: start;
+}
+.contact-list {
+  list-style: none;
+  padding: 0;
+}
+.contact-list li,
+.contact-screen dl > div {
+  display: grid;
+  gap: 0.25rem;
+  padding: 0.8rem 0;
+  border-bottom: 1px solid var(--border);
+}
+.contact-list a,
+.contact-screen dt {
+  font-weight: 650;
+}
+.contact-screen dd {
+  margin: 0;
+  white-space: pre-wrap;
+}
