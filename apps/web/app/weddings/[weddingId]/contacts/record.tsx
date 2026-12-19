@@ -354,9 +354,9 @@ export function ContactEditor({
     const data = new FormData(form.current);
     const optional = (key: string) =>
       String(data.get(key) ?? "").trim() || null;
-    const pendingType = canDefineTypes
-      ? (suggestedTypeForInput(newType, locale) ?? newType.trim())
-      : "";
+    const pendingType =
+      suggestedTypeForInput(newType, locale) ??
+      (canDefineTypes ? newType.trim() : "");
     const appointmentField =
       visibility === "private"
         ? { id: "contact-appointments", label: l.appointments }

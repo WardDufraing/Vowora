@@ -562,6 +562,12 @@ test("workspace contact screens enforce current record access on navigation, sea
         expect(await rejectType()).toEqual(hiddenTypeProblem);
         await chosen.click();
         await expect(chosen).toHaveCount(0);
+        await expect(
+          delegatedPage.getByRole("checkbox", { name: "Venue", exact: true }),
+        ).not.toBeChecked();
+        await delegatedPage
+          .getByRole("textbox", { name: "Existing type" })
+          .fill("Venue");
         await delegatedPage
           .getByRole("button", { name: "Save contact" })
           .click();
@@ -575,7 +581,7 @@ test("workspace contact screens enforce current record access on navigation, sea
           name: delegatedFields.name,
           notes: draft,
           version: 2,
-          types: ["vendor"],
+          types: ["vendor", "venue"],
           visibility: "private",
         });
         await delegatedPage.close();

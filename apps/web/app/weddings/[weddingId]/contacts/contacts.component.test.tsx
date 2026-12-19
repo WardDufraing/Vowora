@@ -273,6 +273,47 @@ it.each(["en", "nl", "fr", "de"] as const)(
   },
 );
 
+it.each(["en", "nl", "fr", "de"] as const)(
+  "saves a pending localized built-in directly while a delegated editor's unconfirmed custom label stays outside the write in %s",
+  async (locale) => {
+    const labels = contactMessages[locale];
+    const fetch = vi
+      .fn()
+      .mockResolvedValue(new Response(null, { status: 409 }));
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <ContactEditor
+        weddingId={weddingId}
+        locale={locale}
+        contact={{ ...contact, types: [] }}
+        canDefineTypes={false}
+      />,
+    );
+    const input = screen.getByRole("textbox", { name: labels.existingType });
+    const save = screen.getByRole("button", { name: labels.save });
+    fireEvent.change(screen.getByRole("textbox", { name: labels.notes }), {
+      target: { value: "Other draft details" },
+    });
+    expect(
+      screen.getByRole("checkbox", { name: labels.vendor }),
+    ).not.toBeChecked();
+    for (const [text, types] of [
+      [labels.vendor, ["vendor"]],
+      ["Unconfirmed custom label", []],
+    ] as const) {
+      fireEvent.change(input, { target: { value: text } });
+      fireEvent.click(save);
+      await screen.findByRole("alert");
+      const [, options] = fetch.mock.lastCall!;
+      expect(options.method).toBe("PUT");
+      expect(JSON.parse(options.body)).toMatchObject({
+        types,
+        notes: "Other draft details",
+      });
+    }
+    expect(fetch).toHaveBeenCalledTimes(2);
+  },
+);
 it("fetches the nearest nonempty directory page with the original filters after an empty continuation", async () => {
   const fetch = vi
     .fn()
