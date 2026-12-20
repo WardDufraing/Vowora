@@ -108,6 +108,22 @@ function ownerRelationship(
     : ("explicitly_shared" as const);
 }
 
+function canCreateContact(member: WeddingMembership) {
+  return (
+    permits(member, "edit", "new_record") &&
+    permits(member, "edit", ownerRelationship(member, "edit"))
+  );
+}
+
+export async function canActorCreateContact<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  actorId: string,
+  weddingId: string,
+) {
+  const { member } = await currentMember(db, actorId, weddingId);
+  return canCreateContact(member);
+}
+
 // A Private contact is a record in the wedding directory, governed by wedding
 // area permissions AND the contact's owner, partner or appointment relationship.
 export function visible(
@@ -684,8 +700,7 @@ export async function createContact<HKT extends PgQueryResultHKT>(
     });
     const { actorId, activeWeddingId: weddingId } = call.authorization;
     const member = await writer(call.session, actorId, weddingId!);
-    if (!permits(member, "edit", ownerRelationship(member, "edit")))
-      throw new ContactError("unavailable");
+    if (!canCreateContact(member)) throw new ContactError("unavailable");
     const requestFingerprint = createHash("sha256")
       .update(
         JSON.stringify({

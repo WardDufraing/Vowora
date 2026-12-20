@@ -2,6 +2,7 @@ import type { AppLocale } from "../i18n/messages";
 
 export const contactMessages = {
   en: {
+    memberReference: "Member reference",
     checkingType: "Checking contact type…",
     loadingPeople: "Loading more people…",
     archiving: "Archiving…",
@@ -90,6 +91,7 @@ export const contactMessages = {
     method: "Method",
   },
   nl: {
+    memberReference: "Lidmaatschapsnummer",
     checkingType: "Contacttype controleren…",
     loadingPeople: "Meer personen laden…",
     archiving: "Archiveren…",
@@ -181,6 +183,7 @@ export const contactMessages = {
     method: "Methode",
   },
   fr: {
+    memberReference: "Référence du membre",
     checkingType: "Vérification du type de contact…",
     loadingPeople: "Chargement des personnes…",
     archiving: "Archivage…",
@@ -273,6 +276,7 @@ export const contactMessages = {
     method: "Méthode",
   },
   de: {
+    memberReference: "Mitgliedsnummer",
     checkingType: "Kontakttyp wird geprüft…",
     loadingPeople: "Weitere Personen werden geladen…",
     archiving: "Wird archiviert…",

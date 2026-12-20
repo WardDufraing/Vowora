@@ -4,11 +4,12 @@ import { z } from "zod";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { contactViewSchema } from "@vowora/contracts";
-import { ContactError, readContact } from "@vowora/database";
 import {
-  evaluateWeddingRecordPermission,
-  parseWeddingMembership,
-} from "@vowora/domain";
+  canActorCreateContact,
+  ContactError,
+  readContact,
+} from "@vowora/database";
+import { parseWeddingMembership } from "@vowora/domain";
 import { AppShell } from "../../../../../components/app-shell";
 import { WorkspaceUnavailable } from "../../../../../components/workspace-unavailable";
 import { getAuth } from "../../../../../lib/auth";
@@ -73,14 +74,13 @@ export default async function ContactsPage({
     });
     const membership = parseWeddingMembership(shell.current.membership);
     canDefineTypes = membership.role === "partner";
-    canCreate = evaluateWeddingRecordPermission(membership, {
-      actorId,
-      weddingId,
-      area: "contacts",
-      relationship: "new_record",
-      visibility: "wedding_shared",
-      action: "edit",
-    }).allowed;
+    canCreate =
+      (create || !record.length) &&
+      (await canActorCreateContact(
+        getRuntimeDatabase().database,
+        actorId,
+        weddingId,
+      ));
   } catch {
     return <WorkspaceUnavailable kind="wedding" locale={locale} />;
   }

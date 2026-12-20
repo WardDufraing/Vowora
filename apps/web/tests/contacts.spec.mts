@@ -166,13 +166,16 @@ test("workspace contact screens enforce current record access on navigation, sea
       );
       try {
         await expect
-          .poll(async () => {
-            if (server.exitCode !== null) throw new Error(log);
-            return fetch(base).then(
-              (r) => r.ok,
-              () => false,
-            );
-          })
+          .poll(
+            async () => {
+              if (server.exitCode !== null) throw new Error(log);
+              return fetch(base).then(
+                (r) => r.ok,
+                () => false,
+              );
+            },
+            { timeout: 30_000 },
+          )
           .toBe(true);
         const [owner, partner, helper, coordinator, foreign, editor] = contexts;
         const path = `/weddings/${weddingId}/contacts`,
@@ -1104,6 +1107,143 @@ test("workspace contact screens enforce current record access on navigation, sea
           notes: draftNotes,
           appointedMembershipIds: [],
           version: 3,
+        });
+        await test.step("creation requires matching owner View and Edit as well as new-record Edit", async () => {
+          for (const [actor, identity, scope] of [
+            [helper, identities[2], "assigned"],
+            [coordinator, identities[3], "explicitly_shared"],
+          ] as const) {
+            const memberPage = await actor.newPage();
+            const grant = { area: "contacts", effect: "allow", scope };
+            const setGrants = (actions: string[]) =>
+              client.query(
+                "update wedding_memberships set permission_overrides=$1::jsonb, permission_scope_version=permission_scope_version+1 where id=$2",
+                [
+                  JSON.stringify(
+                    actions.map((action) => ({ ...grant, action })),
+                  ),
+                  identity.membershipId,
+                ],
+              );
+            await setGrants(["edit"]);
+            await memberPage.goto(path);
+            await expect(
+              memberPage.getByRole("link", { name: "Add contact" }),
+            ).toHaveCount(0);
+            await memberPage.goto(path + "/new");
+            await expect(
+              memberPage.getByRole("main").getByRole("alert"),
+            ).toHaveText("These contacts are unavailable.");
+            await expect(
+              memberPage.getByRole("button", { name: "Save contact" }),
+            ).toHaveCount(0);
+            const requestId = randomUUID();
+            const denied = await actor.request.post(api, {
+              headers: { origin: base },
+              data: { ...fields, appointedMembershipIds: [], requestId },
+            });
+            expect(denied.status()).toBe(403);
+            expect(
+              (
+                await client.query(
+                  "select id from wedding_contacts where request_id=$1",
+                  [requestId],
+                )
+              ).rowCount,
+            ).toBe(0);
+
+            await setGrants(["view", "edit"]);
+            await memberPage.goto(path);
+            await memberPage.getByRole("link", { name: "Add contact" }).click();
+            const createdName = "Created by " + identity.role;
+            await memberPage
+              .getByRole("textbox", { name: "Name", exact: true })
+              .fill(createdName);
+            const creating = memberPage.waitForResponse(
+              (response) =>
+                response.url().endsWith(api) &&
+                response.request().method() === "POST",
+            );
+            await memberPage
+              .getByRole("button", { name: "Save contact" })
+              .click();
+            const response = await creating;
+            expect(response.status()).toBe(201);
+            expect((await response.json()).data).toMatchObject({
+              name: createdName,
+              isOwner: true,
+              editable: true,
+            });
+            await expect(
+              memberPage.getByRole("heading", { name: createdName }),
+            ).toBeVisible();
+            await memberPage.close();
+          }
+        });
+
+        await test.step("same-name appointees keep distinct visible and accessible labels across pages", async () => {
+          // All names sort before the existing fixture members. The last person is
+          // already selected, so the first editor response also includes that row.
+          const sameName = "Avery Example";
+          const roster = Array.from({ length: 27 }, () => ({
+            id: createUuidV7(),
+            actorId: createUuidV7(),
+            weddingId,
+            role: "helper",
+          })).sort((a, b) => a.id.localeCompare(b.id));
+          await db.insert(user).values(
+            roster.map(({ actorId }) => ({
+              id: actorId,
+              name: sameName,
+              email: actorId + "@picker.example.test",
+              emailVerified: true,
+            })),
+          );
+          await db.insert(weddingMemberships).values(roster);
+          const first = roster[0],
+            later = roster[25],
+            selected = roster[26];
+          const pickerId = await make({
+            ...fields,
+            name: "Picker fixture",
+            appointedMembershipIds: [selected.id],
+          });
+          await page.goto(path + "/" + pickerId + "/edit");
+          const choice = (id: string) =>
+            page.getByRole("checkbox", {
+              name: sameName + " Member reference " + id,
+              exact: true,
+            });
+          await expect(choice(selected.id)).toBeChecked();
+          await expect(choice(first.id)).not.toBeChecked();
+          await expect(choice(later.id)).toHaveCount(0);
+          await page.getByRole("button", { name: "Show more people" }).click();
+          await expect(choice(later.id)).toBeVisible();
+          await expect(choice(selected.id)).toBeChecked();
+          for (const member of [first, later, selected]) {
+            await expect(
+              page.getByText("Member reference " + member.id, { exact: true }),
+            ).toBeVisible();
+          }
+          await choice(later.id).check();
+          await choice(selected.id).uncheck();
+          await page.getByRole("button", { name: "Save contact" }).click();
+          await expect(
+            page.getByRole("heading", { name: "Picker fixture" }),
+          ).toBeVisible();
+          const persisted = await owner.request.get(
+            api + "/" + pickerId + "?editing=true",
+          );
+          expect(persisted.status()).toBe(200);
+          const detail = (await persisted.json()).data;
+          expect(detail.appointedMembershipIds).toEqual([later.id]);
+          expect(detail.appointmentOptions).toContainEqual({
+            name: sameName,
+            id: later.id,
+          });
+          expect(JSON.stringify(detail.appointmentOptions)).not.toContain(
+            "@picker.example.test",
+          );
         });
       } catch (error) {
         // Only synthetic fixture data and the local test server run here.

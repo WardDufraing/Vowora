@@ -9,6 +9,7 @@ import { createTestDatabase, withIsolatedTestSchema } from "./migrations.js";
 import * as tables from "./schema.js";
 import { createUuidV7 } from "./uuid.js";
 import {
+  canActorCreateContact,
   createContact,
   changeContact,
   readContact,
@@ -888,6 +889,10 @@ describe("wedding contact records", () => {
       }
       const a = await assign(actor.partner, weddingId),
         b = await assign(actor.outsider, foreignWeddingId);
+      expect(await canActorCreateContact(db, a.planner, weddingId)).toBe(true);
+      await expect(
+        canActorCreateContact(db, b.planner, weddingId),
+      ).rejects.toMatchObject({ reason: "unavailable" });
       const source = await createContact(
         db,
         await operation(db, a.planner, weddingId),
@@ -1027,6 +1032,9 @@ describe("wedding contact records", () => {
           input: { expectedVersion: 1 },
         }),
       ).rejects.toThrow();
+      await expect(
+        canActorCreateContact(db, a.planner, weddingId),
+      ).rejects.toMatchObject({ reason: "unavailable" });
       await expect(collection(a.planner)).rejects.toMatchObject({
         reason: "unavailable",
       });

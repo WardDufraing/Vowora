@@ -1452,6 +1452,10 @@ body:has(.app-shell) .app-preferences {
   padding: 1rem;
   border: 1px solid var(--border);
 }
+.contact-appointee {
+  display: grid;
+  overflow-wrap: anywhere;
+}
 .contact-editor button {
   justify-self: start;
 }

@@ -853,7 +853,12 @@ export function ContactEditor({
                           )
                         }
                       />
-                      {c.name}
+                      <span className="contact-appointee">
+                        {c.name}
+                        <small>
+                          {l.memberReference} {c.id}
+                        </small>
+                      </span>
                     </label>
                   ))}
                   {appointments.some(
