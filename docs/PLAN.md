@@ -99,7 +99,7 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
 
-- 2026-12-22 — [10-a PR #101](https://github.com/WardDufraing/Vowora/pull/101) adds wedding guest groups, manual confirmation and reconciled headcounts. See the [implementation and verification handoff](steps/10-a.md) for additive migration 0016, local checks and the three findings from `review_10a` addressed in `09213e3`. The PR records the corrected-head review and CI status. 10-b waits for merge.
+- 2026-12-22 — [10-a PR #101](https://github.com/WardDufraing/Vowora/pull/101) adds wedding guest groups, manual confirmation and reconciled headcounts. See the [implementation and verification handoff](steps/10-a.md) for additive migration 0016, local checks and the three findings from `review_10a` addressed in `09213e3` and two retry findings from `rereview_10a` addressed in `8090172`. The PR records the corrected-head review and CI status. 10-b waits for merge.
 
 - 2026-12-22 — [09-c PR #98](https://github.com/WardDufraing/Vowora/pull/98) merged on Ward’s explicit instruction into main at [d0aec95](https://github.com/WardDufraing/Vowora/commit/d0aec95d34375bb6c02909aadbdb2f2ea77de228). Reviewer `review_scope_09c` approved head `e0c27d3` and all nine hosted checks passed. The [09-c handoff](steps/09-c.md) and PR record the local acceptance checks. 10-a starts at that merge.
 
