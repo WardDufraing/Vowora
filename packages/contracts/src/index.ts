@@ -2550,6 +2550,20 @@ export const openApiDocument = {
         required: true,
         schema: { type: "string", format: "uuid" },
       })),
+      get: {
+        operationId: "readGuestGroup",
+        responses: {
+          ...guestErrors,
+          "200": {
+            description: "Current guest group for reviewing conflicts.",
+            content: {
+              "application/json": {
+                schema: { $ref: "#/components/schemas/GuestGroupResponse" },
+              },
+            },
+          },
+        },
+      },
       patch: guestWrite("updateGuestGroup", "UpdateGuestGroup", "200"),
     },
     "/api/v1/weddings/{weddingId}/contacts": {

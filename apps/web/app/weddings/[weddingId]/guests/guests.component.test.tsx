@@ -1,0 +1,127 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { guestMessages } from "../../../../lib/guest-messages";
+import { GuestEditor } from "./editor";
+import { Guests } from "./guests";
+
+vi.mock("../../../../components/app-shell", () => ({
+  useWorkspaceNavigationGuard: () => null,
+}));
+afterEach(() => vi.unstubAllGlobals());
+const weddingId = "019a1f5e-70a0-7000-8000-000000000002";
+const group = {
+  id: "019a1f5e-70a0-7000-8000-000000000003",
+  name: "Synthetic",
+  adults: 1,
+  children: 2,
+  confirmed: true,
+  version: 1,
+};
+const meta = { correlationId: weddingId };
+const zero = { adults: 0, children: 0, total: 0 };
+const data = {
+  items: [],
+  editable: false,
+  totals: { confirmed: zero, unconfirmed: zero, listed: zero },
+  nextCursor: null,
+};
+const props = { api: "/guests", tag: "scope", restoreFocus: vi.fn() };
+it("distinguishes loading, recovery and an empty view without creation access", async () => {
+  let end!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          end = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ data, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading guests");
+  end(new Response(null, { status: 503 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load guests",
+  );
+  fireEvent.click(screen.getByText("Try again"));
+  await screen.findByText("No guest groups yet");
+  expect(screen.queryByText("Add group")).not.toBeInTheDocument();
+});
+it.each(["en", "nl", "de", "fr"] as const)(
+  "preserves the draft with localized validation in %s",
+  (locale) => {
+    const l = guestMessages[locale];
+    render(
+      <GuestEditor
+        {...props}
+        locale={locale}
+        group={group}
+        onClose={vi.fn()}
+      />,
+    );
+    const children = screen.getByRole("textbox", { name: l.children });
+    fireEvent.change(children, { target: { value: "-1" } });
+    fireEvent.click(screen.getByText(l.save));
+    expect(children).toHaveFocus();
+    expect(children).toHaveAttribute("aria-invalid", "true");
+    expect(children).toHaveAccessibleDescription(l.invalidCount);
+    expect(screen.getByRole("textbox", { name: l.name })).toHaveValue(
+      group.name,
+    );
+  },
+);
+it("replays one pending creation with the same request ID only after reconnection", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(Response.json({ data: group, meta }));
+  const onClose = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { ...navigator, onLine: false });
+  render(
+    <GuestEditor {...props} group={undefined} onClose={onClose} locale="en" />,
+  );
+  for (const [name, value] of [
+    ["Group name", group.name],
+    ["Adults", "1"],
+    ["Children", "2"],
+  ])
+    fireEvent.change(screen.getByRole("textbox", { name }), {
+      target: { value },
+    });
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(/Offline/);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(fetch.mock.calls[0][1].body).toBe(fetch.mock.calls[1][1].body);
+});
+it("retries a disjoint update with the current version and preserves a concurrent rename", async () => {
+  const current = { ...group, name: "Renamed", version: 2 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...current, adults: 4, version: 3 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Adults" }), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+    name: "Renamed",
+    adults: 4,
+    children: 2,
+    confirmed: true,
+    expectedVersion: 2,
+  });
+});

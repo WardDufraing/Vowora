@@ -99,7 +99,7 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
 
-- 2026-12-22 — The owner merged [09-c PR #98](https://github.com/WardDufraing/Vowora/pull/98) into main at [d0aec95](https://github.com/WardDufraing/Vowora/commit/d0aec95d34375bb6c02909aadbdb2f2ea77de228). Reviewer `review_scope_09c` approved head `e0c27d3` and all nine hosted checks passed. The [09-c handoff](steps/09-c.md) and PR record the local acceptance checks. 10-a starts at that merge.
+- 2026-12-22 — [09-c PR #98](https://github.com/WardDufraing/Vowora/pull/98) merged on Ward’s explicit instruction into main at [d0aec95](https://github.com/WardDufraing/Vowora/commit/d0aec95d34375bb6c02909aadbdb2f2ea77de228). Reviewer `review_scope_09c` approved head `e0c27d3` and all nine hosted checks passed. The [09-c handoff](steps/09-c.md) and PR record the local acceptance checks. 10-a starts at that merge.
 
 - 2026-12-08 — The owner merged [08-c PR #91](https://github.com/WardDufraing/Vowora/pull/91) at `a9ae44a`. 09-a started from that commit.
 

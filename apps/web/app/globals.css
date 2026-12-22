@@ -1478,3 +1478,72 @@ body:has(.app-shell) .app-preferences {
   margin: 0;
   white-space: pre-wrap;
 }
+
+.guest-directory,
+.guest-editor {
+  overflow-wrap: anywhere;
+}
+.guest-directory header,
+.guest-totals,
+.guest-confirm {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+}
+.guest-directory header {
+  justify-content: space-between;
+}
+.guest-totals {
+  margin-block: var(--space-5);
+  padding: var(--space-4);
+  border-radius: var(--radius-card);
+  color: var(--accent-foreground);
+  background: var(--accent);
+}
+.guest-totals > div {
+  flex: 1 1 14rem;
+}
+.guest-totals dt,
+.guest-totals strong {
+  font-weight: 700;
+}
+.guest-totals dd {
+  margin: 0;
+}
+.guest-totals strong {
+  font-size: 1.75rem;
+  margin-inline-end: var(--space-2);
+}
+.guest-directory :is(td, th):is(:nth-child(2), :nth-child(3)) {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+.guest-directory table {
+  table-layout: fixed;
+}
+.guest-directory nav {
+  margin-block: var(--space-4);
+}
+.guest-editor form {
+  margin-block-end: 0;
+}
+.guest-editor input[type="checkbox"] {
+  width: 1.25rem;
+  min-height: 1.25rem;
+}
+.guest-confirm {
+  min-height: 2.75rem;
+  flex-wrap: nowrap;
+}
+.guest-editor .field,
+.guest-editor form > * {
+  min-width: 0;
+}
+@media (max-width: 32rem) {
+  .guest-editor.dialog__content {
+    width: 100%;
+    max-height: 100dvh;
+    padding: var(--space-4);
+  }
+}
