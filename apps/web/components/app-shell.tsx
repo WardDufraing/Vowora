@@ -74,6 +74,7 @@ interface WorkspaceNavigationGuard {
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
+  readonly setFormSaving: (saving: boolean) => void;
   readonly replaceAfterSave: (href: string, navigation?: "client") => void;
 }
 
@@ -342,6 +343,7 @@ export function AppShell({
   const [navigationSaveFailed, setNavigationSaveFailed] = useState(false);
   const [guardLabels, setGuardLabels] = useState(defaultNavigationGuardLabels);
   const saveRef = useRef<(() => Promise<GuardSaveResult>) | null>(null);
+  const formSaving = useRef(false);
   const historyGuardRef = useRef(false);
   const bypassHistoryRef = useRef(false);
   const guardedUrl = useRef("");
@@ -363,6 +365,7 @@ export function AppShell({
       setGuardLabels(input.labels);
       return () => {
         saveRef.current = null;
+        formSaving.current = false;
         // A retry can finish or access can be revoked while the prompt is
         // open. Never leave a Save action attached to an unmounted form.
         setPendingNavigation(null);
@@ -393,9 +396,15 @@ export function AppShell({
       }),
     [afterGuardEntry, replace],
   );
+  // Direct submits and reconnect retries can begin outside the prompt.
+  // Never offer to discard a write that may already have committed.
+  const setFormSaving = useCallback((saving: boolean) => {
+    formSaving.current = saving;
+    if (saving) setPendingNavigation(null);
+  }, []);
   const guard = useMemo(
-    () => ({ register, setDirty, replaceAfterSave }),
-    [register, replaceAfterSave],
+    () => ({ register, setDirty, replaceAfterSave, setFormSaving }),
+    [register, replaceAfterSave, setFormSaving],
   );
 
   useEffect(() => {
@@ -441,6 +450,7 @@ export function AppShell({
       )
         return;
       event.preventDefault();
+      if (formSaving.current) return;
       returnFocusRef.current = anchor;
       setNavigationSaveFailed(false);
       setPendingNavigation({
@@ -468,6 +478,7 @@ export function AppShell({
           ? document.activeElement
           : null;
       window.history.forward();
+      if (formSaving.current) return;
       setNavigationSaveFailed(false);
       setPendingNavigation({ kind: "back" });
     };

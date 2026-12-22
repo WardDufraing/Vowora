@@ -100,8 +100,13 @@ export function GuestEditor({
   );
   useEffect(() => {
     if (failure !== "offline") return;
-    const retry = () => void saveRef.current(false);
-    window.addEventListener("online", retry);
+    const retry = () => {
+      // Consume this retry before validation. Invalid input now awaits a
+      // deliberate Save, even if another connection change follows.
+      setFailure(null);
+      void saveRef.current(false);
+    };
+    window.addEventListener("online", retry, { once: true });
     return () => window.removeEventListener("online", retry);
   }, [failure]);
   useEffect(() => {
@@ -131,12 +136,14 @@ export function GuestEditor({
     if (lock.current) return { invalidFieldId: "guest-form" };
     setDiscard(false);
     if (navigate && failure === "conflict") return feedback;
+    if (!navigate) guard?.setFormSaving(true);
     const fields = guestFieldsSchema.safeParse({
       ...draft,
       adults: count(draft.adults),
       children: count(draft.children),
     });
     if (!fields.success) {
+      if (!navigate) guard?.setFormSaving(false);
       const errors = inputs.filter((key) =>
         fields.error.issues.some((issue) => issue.path[0] === key),
       );
@@ -203,6 +210,7 @@ export function GuestEditor({
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
     } finally {
+      if (!navigate) guard?.setFormSaving(false);
       lock.current = false;
       setPending(false);
     }

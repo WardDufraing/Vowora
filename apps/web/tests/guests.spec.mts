@@ -160,6 +160,11 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           await page.goBack();
           const prompt = page.getByRole("dialog", { name: "Unsaved changes" });
           await expect(prompt).toBeVisible();
+          let release!: () => void;
+          let received = false;
+          const held = new Promise<void>((resolve) => {
+            release = resolve;
+          });
           await owner.setOffline(true);
           try {
             await prompt
@@ -172,8 +177,28 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             await expect(page.getByRole("alert")).toContainText("Offline");
             await page.goBack();
             await expect(prompt).toBeVisible();
+            await page.route(
+              url,
+              async (route) => {
+                const response = await route.fetch();
+                received = response.ok();
+                await held;
+                await route.fulfill({ response });
+              },
+              { times: 1 },
+            );
           } finally {
             await owner.setOffline(false);
+          }
+          try {
+            await expect.poll(() => received).toBe(true);
+            await expect(prompt).toHaveCount(0);
+            await expect(button("Saving…")).toBeDisabled();
+            await page.goBack();
+            await expect(prompt).toHaveCount(0);
+            await expect(button("Saving…")).toBeDisabled();
+          } finally {
+            release();
           }
           await expect(page.getByRole("dialog")).toHaveCount(0);
           await expect(summary).toContainText(

@@ -125,3 +125,37 @@ it("retries a disjoint update with the current version and preserves a concurren
     expectedVersion: 2,
   });
 });
+
+it("consumes a reconnect attempt even if the draft needs correction, then waits for Save", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...group, children: 4, version: 2 }, meta }),
+    );
+  const onClose = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { ...navigator, onLine: false });
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const children = screen.getByRole("textbox", { name: "Children" });
+  fireEvent.change(children, { target: { value: "3" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(/Offline/);
+  fireEvent.change(children, { target: { value: "" } });
+  vi.stubGlobal("navigator", { ...navigator, onLine: true });
+  fireEvent(window, new Event("online"));
+  expect(children).toHaveFocus();
+  expect(children).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByText(/Offline/)).not.toBeInTheDocument();
+  fireEvent.change(children, { target: { value: "4" } });
+  fireEvent(window, new Event("offline"));
+  fireEvent(window, new Event("online"));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetch.mock.calls[1][1].body).children).toBe(4);
+});
