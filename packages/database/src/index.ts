@@ -158,6 +158,7 @@ export type {
 export {
   ContactAuthorizationState,
   ContactError,
+  canActorCreateContact,
   readContact,
   listScheduleEmergencyContacts,
   listContacts,

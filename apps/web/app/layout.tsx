@@ -1,3 +1,5 @@
+import { nativeContactHistoryScript } from "../lib/workspace-history";
+import { ContactHistory } from "../components/contact-history";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "@fontsource/dm-sans/400.css";
@@ -17,6 +19,9 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" data-theme="system" suppressHydrationWarning>
       <head>
+        <script
+          dangerouslySetInnerHTML={{ __html: nativeContactHistoryScript }}
+        />
         <script dangerouslySetInnerHTML={{ __html: initialThemeScript }} />
       </head>
       <body>
@@ -26,6 +31,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <aside className="app-preferences" aria-label="Display preferences">
           <ThemePreferenceControl />
         </aside>
+        <ContactHistory />
         {children}
       </body>
     </html>

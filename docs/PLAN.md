@@ -52,7 +52,7 @@
 | 08-c | Timeline views and reusable templates | 08-b | Done | [Brief](steps/08-c.md) |
 | 09-a | Contact records and visibility | 08-c | In review | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a (merged PR #96) | In review | [Brief](steps/09-b.md) |
-| 09-c | Contact screens and permission tests | 09-b | Not started | [Brief](steps/09-c.md) |
+| 09-c | Contact screens and permission tests | 09-b (merged PR #97) | In review | [Brief / PR #98](steps/09-c.md) |
 | 10-a | Guest groups and confirmation | 09-c | Not started | [Brief](steps/10-a.md) |
 | 10-b | Event-part attendance and labels | 10-a | Not started | [Brief](steps/10-b.md) |
 | 10-c | Guest list UX and filters | 10-b | Not started | [Brief](steps/10-c.md) |
