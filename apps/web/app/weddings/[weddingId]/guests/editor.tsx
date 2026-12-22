@@ -112,7 +112,8 @@ export function GuestEditor({
     setDirty(true);
     guard?.setDirty(true);
     setDiscard(false);
-    if (failure === "offline" || failure === "saveError") setFailure(null);
+    // An edit to a pending offline draft must not cancel the promised retry.
+    if (failure === "saveError") setFailure(null);
     setInvalid(invalid.filter((key) => !(key in patch)));
   }
   function close() {
@@ -124,8 +125,12 @@ export function GuestEditor({
     onClose("cancel");
   }
   async function save(navigate: boolean): Promise<GuardSaveResult> {
-    if (lock.current) return false;
+    // A second Save in the navigation prompt must never accept a newer
+    // version while the comparison is obscured. Require an editor decision.
+    const feedback = { invalidFieldId: "guest-save-feedback" };
+    if (lock.current) return { invalidFieldId: "guest-form" };
     setDiscard(false);
+    if (navigate && failure === "conflict") return feedback;
     const fields = guestFieldsSchema.safeParse({
       ...draft,
       adults: count(draft.adults),
@@ -150,7 +155,7 @@ export function GuestEditor({
     };
     const deny = () => {
       onClose("denied");
-      return false;
+      return { invalidFieldId: "guest-denied" };
     };
     try {
       let original = source,
@@ -169,7 +174,7 @@ export function GuestEditor({
         if (response.status === 409) {
           if (!original) {
             setFailure("duplicate");
-            return false;
+            return feedback;
           }
           const latest = await fetch(path, { headers, cache: "no-store" });
           if (latest.status === 401 || latest.status === 403) return deny();
@@ -182,7 +187,7 @@ export function GuestEditor({
           setDraft(draftFor(merged));
           if (conflict || attempt > 0) {
             setFailure("conflict");
-            return false;
+            return feedback;
           }
           original = current;
           values = merged;
@@ -196,7 +201,7 @@ export function GuestEditor({
       return false;
     } catch {
       setFailure(navigator.onLine ? "saveError" : "offline");
-      return false;
+      return feedback;
     } finally {
       lock.current = false;
       setPending(false);
@@ -227,6 +232,8 @@ export function GuestEditor({
           <Dialog.Title>{group ? l.edit : l.add}</Dialog.Title>
           <Dialog.Description>{l.hint}</Dialog.Description>
           <form
+            id="guest-form"
+            tabIndex={-1}
             noValidate
             onSubmit={(event) => {
               event.preventDefault();
@@ -279,7 +286,12 @@ export function GuestEditor({
               {l.confirm}
             </label>
             {(failure || discard) && (
-              <div ref={notice} tabIndex={-1} role="alert">
+              <div
+                id="guest-save-feedback"
+                ref={notice}
+                tabIndex={-1}
+                role="alert"
+              >
                 {discard ? <p>{l.unsaved}</p> : failure && <p>{l[failure]}</p>}
                 {!discard && failure === "conflict" && source && (
                   <>

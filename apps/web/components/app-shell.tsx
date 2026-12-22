@@ -363,6 +363,9 @@ export function AppShell({
       setGuardLabels(input.labels);
       return () => {
         saveRef.current = null;
+        // A retry can finish or access can be revoked while the prompt is
+        // open. Never leave a Save action attached to an unmounted form.
+        setPendingNavigation(null);
         setDirty(false);
       };
     },

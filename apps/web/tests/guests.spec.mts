@@ -123,6 +123,66 @@ test("guest totals, confirmation, conflict recovery and current access from the 
         await expect(summary).toContainText(
           /Confirmed\s*3\s*Adults 2 · Children 1/,
         );
+        await test.step("Back cannot conceal or overwrite an overlapping change", async () => {
+          await edit.click();
+          await adults.fill("5");
+          const update = await partner.request.patch(url, {
+            headers,
+            data: { ...patch, adults: 9, expectedVersion: 4 },
+          });
+          expect(update.status()).toBe(200);
+          for (let attempt = 0; attempt < 2; attempt++) {
+            await page.goBack();
+            const prompt = page.getByRole("dialog", {
+              name: "Unsaved changes",
+            });
+            await prompt
+              .getByRole("button", { name: "Save", exact: true })
+              .click();
+            await expect(prompt).toHaveCount(0);
+            await expect(page.getByRole("alert")).toBeFocused();
+            await expect(page.getByRole("alert")).toContainText("Adults 9");
+            await expect(adults).toHaveValue("5");
+            expect(
+              (await (await partner.request.get(url)).json()).data,
+            ).toMatchObject({ adults: 9, version: 5 });
+          }
+          await button("Use saved values").click();
+          await expect(adults).toHaveValue("9");
+          await save.click();
+          await expect(summary).toContainText(
+            /Confirmed\s*10\s*Adults 9 · Children 1/,
+          );
+        });
+        await test.step("failed guarded saves return to the draft and reconnect without leaving a stale prompt", async () => {
+          await edit.click();
+          await adults.fill("3");
+          await page.goBack();
+          const prompt = page.getByRole("dialog", { name: "Unsaved changes" });
+          await expect(prompt).toBeVisible();
+          await owner.setOffline(true);
+          try {
+            await prompt
+              .getByRole("button", { name: "Save", exact: true })
+              .click();
+            await expect(prompt).toHaveCount(0);
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await expect(adults).toHaveValue("3");
+            await children.fill("2");
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await page.goBack();
+            await expect(prompt).toBeVisible();
+          } finally {
+            await owner.setOffline(false);
+          }
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          await expect(summary).toContainText(
+            /Confirmed\s*5\s*Adults 3 · Children 2/,
+          );
+          expect(
+            (await (await partner.request.get(url)).json()).data,
+          ).toMatchObject({ adults: 3, children: 2, version: 6 });
+        });
         expect((await owner.request.patch(url, { data: patch })).status()).toBe(
           403,
         );

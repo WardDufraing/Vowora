@@ -118,7 +118,11 @@ export function Guests({
       </header>
       {saved && <p role="status">{l.saved}</p>}
       {busy && <p role="status">{l.loading}</p>}
-      {status === "denied" && <p role="alert">{l.denied}</p>}
+      {status === "denied" && (
+        <p id="guest-denied" tabIndex={-1} role="alert">
+          {l.denied}
+        </p>
+      )}
       {status === "failed" && (
         <>
           <p role="alert">{l.failed}</p>
