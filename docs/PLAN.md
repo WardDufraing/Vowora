@@ -52,8 +52,8 @@
 | 08-c | Timeline views and reusable templates | 08-b | Done | [Brief](steps/08-c.md) |
 | 09-a | Contact records and visibility | 08-c | In review | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a (merged PR #96) | In review | [Brief](steps/09-b.md) |
-| 09-c | Contact screens and permission tests | 09-b (merged PR #97) | In review | [Brief / PR #98](steps/09-c.md) |
-| 10-a | Guest groups and confirmation | 09-c | Not started | [Brief](steps/10-a.md) |
+| 09-c | Contact screens and permission tests | 09-b (merged PR #97) | Done | [Brief / PR #98](steps/09-c.md) |
+| 10-a | Guest groups and confirmation | 09-c (merged PR #98) | In progress | [Brief](steps/10-a.md) |
 | 10-b | Event-part attendance and labels | 10-a | Not started | [Brief](steps/10-b.md) |
 | 10-c | Guest list UX and filters | 10-b | Not started | [Brief](steps/10-c.md) |
 | 11-a | Decision records and lifecycle | 10-c | Not started | [Brief](steps/11-a.md) |
@@ -98,6 +98,8 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-12-22 — The owner merged [09-c PR #98](https://github.com/WardDufraing/Vowora/pull/98) into main at [d0aec95](https://github.com/WardDufraing/Vowora/commit/d0aec95d34375bb6c02909aadbdb2f2ea77de228). Reviewer `review_scope_09c` approved head `e0c27d3` and all nine hosted checks passed. The [09-c handoff](steps/09-c.md) and PR record the local acceptance checks. 10-a starts at that merge.
 
 - 2026-12-08 — The owner merged [08-c PR #91](https://github.com/WardDufraing/Vowora/pull/91) at `a9ae44a`. 09-a started from that commit.
 

@@ -113,6 +113,13 @@
       "when": 1796976158108,
       "tag": "0015_vendor_record_relationships",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1797933407046,
+      "tag": "0016_guest_groups",
+      "breakpoints": true
     }
   ]
 }

@@ -1,3 +1,10 @@
+import {
+  guestCollectionSchema,
+  guestGroupSchema,
+  createGuestGroupSchema,
+  updateGuestGroupSchema,
+} from "./guests.js";
+export * from "./guests.js";
 import { z } from "zod";
 import {
   archiveContactSchema,
@@ -796,6 +803,14 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const guestGroupResponseSchema = z.strictObject({
+  data: guestGroupSchema,
+  meta: responseMetadataSchema,
+});
+export const guestCollectionResponseSchema = z.strictObject({
+  data: guestCollectionSchema,
+  meta: responseMetadataSchema,
+});
 export const contactResponseSchema = z.strictObject({
   data: contactViewSchema,
   meta: responseMetadataSchema,
@@ -816,6 +831,42 @@ const problemResponse = (description: string) => ({
     },
   },
 });
+
+const guestErrors = {
+  "400": problemResponse("Invalid guest group or pagination."),
+  "401": problemResponse("Authentication required."),
+  "403": problemResponse("Guests unavailable."),
+  "503": problemResponse("Guests temporarily unavailable."),
+};
+function guestWrite(
+  operationId: string,
+  request: string,
+  status: "200" | "201",
+) {
+  return {
+    operationId,
+    requestBody: {
+      required: true,
+      content: {
+        "application/json": {
+          schema: { $ref: "#/components/schemas/" + request },
+        },
+      },
+    },
+    responses: {
+      ...guestErrors,
+      "409": problemResponse("Guest group changed or request reused."),
+      [status]: {
+        description: "Saved guest group.",
+        content: {
+          "application/json": {
+            schema: { $ref: "#/components/schemas/GuestGroupResponse" },
+          },
+        },
+      },
+    },
+  };
+}
 
 const planningUpdateConflictResponse = {
   description:
@@ -2452,6 +2503,55 @@ export const openApiDocument = {
         },
       },
     },
+    "/api/v1/weddings/{weddingId}/guests": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      get: {
+        operationId: "listGuestGroups",
+        parameters: [
+          {
+            name: "limit",
+            in: "query",
+            schema: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+          },
+          {
+            name: "cursor",
+            in: "query",
+            schema: { type: "string", minLength: 1, maxLength: 2048 },
+          },
+        ],
+        responses: {
+          ...guestErrors,
+          "200": {
+            description:
+              "Guest groups in alphabetical order with totals across all pages.",
+            content: {
+              "application/json": {
+                schema: {
+                  $ref: "#/components/schemas/GuestCollectionResponse",
+                },
+              },
+            },
+          },
+        },
+      },
+      post: guestWrite("createGuestGroup", "CreateGuestGroup", "201"),
+    },
+    "/api/v1/weddings/{weddingId}/guests/{groupId}": {
+      parameters: ["weddingId", "groupId"].map((name) => ({
+        name,
+        in: "path",
+        required: true,
+        schema: { type: "string", format: "uuid" },
+      })),
+      patch: guestWrite("updateGuestGroup", "UpdateGuestGroup", "200"),
+    },
     "/api/v1/weddings/{weddingId}/contacts": {
       parameters: [
         {
@@ -2955,6 +3055,10 @@ export const openApiDocument = {
           meta: responseMetadataSchema,
         }),
       ),
+      CreateGuestGroup: z.toJSONSchema(createGuestGroupSchema, { io: "input" }),
+      UpdateGuestGroup: z.toJSONSchema(updateGuestGroupSchema, { io: "input" }),
+      GuestGroupResponse: z.toJSONSchema(guestGroupResponseSchema),
+      GuestCollectionResponse: z.toJSONSchema(guestCollectionResponseSchema),
       CreateContact: z.toJSONSchema(createContactSchema, {
         target: "draft-2020-12",
         io: "input",
