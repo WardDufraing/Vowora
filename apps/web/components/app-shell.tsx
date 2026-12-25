@@ -74,7 +74,10 @@ interface WorkspaceNavigationGuard {
     readonly labels: NavigationGuardLabels;
   }) => () => void;
   readonly setDirty: (dirty: boolean) => void;
-  readonly setFormSaving: (saving: boolean) => void;
+  readonly setFormSaving: (
+    saving: boolean,
+    invalidField?: HTMLElement | null,
+  ) => void;
   readonly replaceAfterSave: (href: string, navigation?: "client") => void;
 }
 
@@ -398,10 +401,15 @@ export function AppShell({
   );
   // Direct submits and reconnect retries can begin outside the prompt.
   // Never offer to discard a write that may already have committed.
-  const setFormSaving = useCallback((saving: boolean) => {
-    formSaving.current = saving;
-    if (saving) setPendingNavigation(null);
-  }, []);
+  const setFormSaving = useCallback<WorkspaceNavigationGuard["setFormSaving"]>(
+    (saving, invalidField) => {
+      formSaving.current = saving;
+      if (saving) setPendingNavigation(null);
+      // Reconnect validation can finish while the closing prompt still traps focus.
+      if (invalidField) returnFocusRef.current = invalidField;
+    },
+    [],
+  );
   const guard = useMemo(
     () => ({ register, setDirty, replaceAfterSave, setFormSaving }),
     [register, replaceAfterSave, setFormSaving],

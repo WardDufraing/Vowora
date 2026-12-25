@@ -208,6 +208,32 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             (await (await partner.request.get(url)).json()).data,
           ).toMatchObject({ adults: 3, children: 2, version: 6 });
         });
+        await test.step("an invalid reconnect returns focus from Back to the first invalid count", async () => {
+          await edit.click();
+          await adults.fill("4");
+          const prompt = page.getByRole("dialog", { name: "Unsaved changes" });
+          await owner.setOffline(true);
+          try {
+            await save.click();
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await adults.fill("");
+            await children.fill("3");
+            await page.goBack();
+            await expect(prompt).toBeVisible();
+          } finally {
+            await owner.setOffline(false);
+          }
+          await expect(prompt).toHaveCount(0);
+          await expect(adults).toHaveAccessibleDescription(/whole number/);
+          await expect(adults).toBeFocused();
+          await expect(children).toHaveValue("3");
+          expect(
+            (await (await partner.request.get(url)).json()).data,
+          ).toMatchObject({ adults: 3, children: 2, version: 6 });
+          await button("Cancel").click();
+          await button("Discard").click();
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+        });
         expect((await owner.request.patch(url, { data: patch })).status()).toBe(
           403,
         );

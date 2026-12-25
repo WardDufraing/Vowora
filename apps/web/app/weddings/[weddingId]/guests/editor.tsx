@@ -143,13 +143,14 @@ export function GuestEditor({
       children: count(draft.children),
     });
     if (!fields.success) {
-      if (!navigate) guard?.setFormSaving(false);
       const errors = inputs.filter((key) =>
         fields.error.issues.some((issue) => issue.path[0] === key),
       );
       setInvalid(errors);
       const id = fieldId(errors[0]);
-      document.getElementById(id)?.focus();
+      const field = document.getElementById(id);
+      if (!navigate) guard?.setFormSaving(false, field);
+      field?.focus();
       return { invalidFieldId: id };
     }
     lock.current = true;
