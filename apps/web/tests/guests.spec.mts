@@ -320,6 +320,19 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           await expect(open).toBeVisible();
           expect(await direct.evaluate(() => history.length)).toBe(1);
           await fillGroup("Discarded group");
+          const childCount = direct.getByRole("textbox", { name: "Children" });
+          await expect(childCount).toBeFocused();
+          for (const action of ["Stay", "Escape"]) {
+            await direct.goBack();
+            await expect(
+              prompt.getByRole("button", { name: "Save", exact: true }),
+            ).toBeFocused();
+            if (action === "Stay")
+              await prompt.getByRole("button", { name: "Stay" }).click();
+            else await direct.keyboard.press("Escape");
+            await expect(prompt).toHaveCount(0);
+            await expect(childCount).toBeFocused();
+          }
           let writes = 0;
           await owner.setOffline(true);
           try {
@@ -361,12 +374,19 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             expect.objectContaining({ name }),
           ]);
           expect(writes).toBe(1);
+          const onGuardEntry = () =>
+            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
+          await expect.poll(onGuardEntry).toBe(false);
           await direct
             .getByRole("button", { name: /Edit group.*Saved group/ })
             .click();
           await direct.getByRole("textbox", { name: "Adults" }).fill("3");
+          await expect.poll(onGuardEntry).toBe(true);
           await direct.goBack();
           await prompt.getByRole("button", { name: "Stay" }).click();
+          await expect(
+            direct.getByRole("textbox", { name: "Adults" }),
+          ).toBeFocused();
           await direct.getByRole("button", { name: "Save group" }).click();
           await expect(direct.getByRole("dialog")).toHaveCount(0);
           expect((await groups())[0]).toMatchObject({

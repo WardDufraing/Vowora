@@ -484,18 +484,20 @@ export function AppShell({
         return;
       }
       if (!dirty || !historyGuardRef.current) return;
+      window.history.forward();
+      // The return traversal also fires popstate. Keep the field that opened
+      // the prompt, even if its Save button now has focus.
+      if (formSaving.current || pendingNavigation) return;
       returnFocusRef.current =
         document.activeElement instanceof HTMLElement
           ? document.activeElement
           : null;
-      window.history.forward();
-      if (formSaving.current) return;
       setNavigationSaveFailed(false);
       setPendingNavigation({ kind: "back" });
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
-  }, [dirty]);
+  }, [dirty, pendingNavigation]);
 
   const proceed = useCallback(
     (pending: NonNullable<typeof pendingNavigation>) => {
