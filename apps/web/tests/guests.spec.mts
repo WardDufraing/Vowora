@@ -377,9 +377,10 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           const onGuardEntry = () =>
             direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
           await expect.poll(onGuardEntry).toBe(false);
-          await direct
-            .getByRole("button", { name: /Edit group.*Saved group/ })
-            .click();
+          const editSaved = direct.getByRole("button", {
+            name: /Edit group.*Saved group/,
+          });
+          await editSaved.click();
           await direct.getByRole("textbox", { name: "Adults" }).fill("3");
           await expect.poll(onGuardEntry).toBe(true);
           await direct.goBack();
@@ -389,12 +390,52 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           ).toBeFocused();
           await direct.getByRole("button", { name: "Save group" }).click();
           await expect(direct.getByRole("dialog")).toHaveCount(0);
-          expect((await groups())[0]).toMatchObject({
+          const [savedGroup] = await groups();
+          expect(savedGroup).toMatchObject({
             name: "Saved group",
             adults: 3,
             version: 2,
           });
           expect(writes).toBe(1);
+          await test.step("Discard after a conflict refreshes the group and totals", async () => {
+            await editSaved.click();
+            await direct.getByRole("textbox", { name: "Adults" }).fill("4");
+            const latest = {
+              name: savedGroup.name,
+              adults: 10,
+              children: 2,
+              confirmed: true,
+            };
+            const update = await partner.request.patch(
+              api + "/" + savedGroup.id,
+              {
+                headers,
+                data: { ...latest, expectedVersion: savedGroup.version },
+              },
+            );
+            expect(update.status()).toBe(200);
+            await direct.getByRole("button", { name: "Save group" }).click();
+            await expect(direct.getByRole("alert")).toContainText(
+              "Adults 10 · Children 2 · Confirmed",
+            );
+            await direct.goBack();
+            await prompt.getByRole("button", { name: "Discard" }).click();
+            await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect(
+              direct.getByRole("row", { name: /Saved group/ }),
+            ).toHaveAccessibleName(/Saved group 10 2 Confirmed/);
+            const totals = direct.locator(".guest-totals");
+            await expect(totals).toContainText(
+              /Confirmed\s*17\s*Adults 13 · Children 4/,
+            );
+            await expect(totals).toContainText(
+              /Unconfirmed\s*0\s*Adults 0 · Children 0/,
+            );
+            expect((await groups())[0]).toMatchObject({
+              ...latest,
+              version: 3,
+            });
+          });
           await direct
             .getByRole("link", { name: "Dashboard", exact: true })
             .click();

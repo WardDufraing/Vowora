@@ -79,6 +79,7 @@ export function GuestEditor({
     "saveError" | "offline" | "conflict" | "duplicate" | null
   >(null);
   const lock = useRef(false);
+  const directoryStale = useRef(false);
   const saveRef = useRef<(navigate: boolean) => Promise<GuardSaveResult>>(
     async () => false,
   );
@@ -87,8 +88,9 @@ export function GuestEditor({
     () =>
       guard?.register({
         save: () => saveRef.current(true),
-        // Unmount the editor and its online listener even if Back stays here.
-        discard: () => onClose("cancel"),
+        // Back can stay on this page. Refresh a known stale directory, but
+        // keep an ordinary offline discard free of network requests.
+        discard: () => onClose(directoryStale.current ? "refresh" : "cancel"),
         labels: {
           title: m.unsavedTitle,
           description: l.unsaved,
@@ -182,6 +184,7 @@ export function GuestEditor({
         });
         if (response.status === 401 || response.status === 403) return deny();
         if (response.status === 409) {
+          directoryStale.current = true;
           if (!original) {
             setFailure("duplicate");
             return feedback;
