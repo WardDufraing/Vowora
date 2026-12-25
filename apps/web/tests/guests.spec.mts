@@ -301,10 +301,93 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           viewer.getByText("These guests are unavailable."),
         ).toBeVisible();
         expect(await viewer.content()).not.toContain(name);
+        await test.step("Back from a new tab discards a pending retry and completes a later Save", async () => {
+          const direct = await owner.newPage();
+          await direct.evaluate((url) => location.replace(url), base + path);
+          await direct.waitForURL(base + path);
+          const open = direct.getByRole("button", { name: "Add group" });
+          const prompt = direct.getByRole("dialog", {
+            name: "Unsaved changes",
+          });
+          const fillGroup = async (label: string) => {
+            await open.click();
+            await direct
+              .getByRole("textbox", { name: "Group name" })
+              .fill(label);
+            await direct.getByRole("textbox", { name: "Adults" }).fill("2");
+            await direct.getByRole("textbox", { name: "Children" }).fill("0");
+          };
+          await expect(open).toBeVisible();
+          expect(await direct.evaluate(() => history.length)).toBe(1);
+          await fillGroup("Discarded group");
+          let writes = 0;
+          await owner.setOffline(true);
+          try {
+            await direct.getByRole("button", { name: "Save group" }).click();
+            await expect(direct.getByRole("alert")).toContainText("Offline");
+            direct.on("request", (request) => {
+              if (request.method() === "POST" && request.url() === base + api)
+                writes++;
+            });
+            await direct.goBack();
+            await prompt.getByRole("button", { name: "Discard" }).click();
+            await expect(prompt).toHaveCount(0);
+            await expect(direct.getByRole("dialog")).toHaveCount(0);
+          } finally {
+            await owner.setOffline(false);
+          }
+          await direct.waitForFunction(() => navigator.onLine);
+          const groups = async () =>
+            (await (await partner.request.get(api)).json()).data.items;
+          expect(await groups()).toEqual([expect.objectContaining({ name })]);
+          expect(writes).toBe(0);
+
+          await fillGroup("Saved group");
+          await direct.goBack();
+          await prompt
+            .getByRole("button", { name: "Save", exact: true })
+            .click();
+          await expect(direct.getByRole("dialog")).toHaveCount(0);
+          await expect(direct.getByText("Group saved.")).toBeVisible();
+          await expect(
+            direct.getByRole("rowheader", { name: "Saved group" }),
+          ).toBeVisible();
+          expect(await groups()).toEqual([
+            expect.objectContaining({
+              name: "Saved group",
+              adults: 2,
+              version: 1,
+            }),
+            expect.objectContaining({ name }),
+          ]);
+          expect(writes).toBe(1);
+          await direct
+            .getByRole("button", { name: /Edit group.*Saved group/ })
+            .click();
+          await direct.getByRole("textbox", { name: "Adults" }).fill("3");
+          await direct.goBack();
+          await prompt.getByRole("button", { name: "Stay" }).click();
+          await direct.getByRole("button", { name: "Save group" }).click();
+          await expect(direct.getByRole("dialog")).toHaveCount(0);
+          expect((await groups())[0]).toMatchObject({
+            name: "Saved group",
+            adults: 3,
+            version: 2,
+          });
+          expect(writes).toBe(1);
+          await direct
+            .getByRole("link", { name: "Dashboard", exact: true })
+            .click();
+          await direct.waitForURL(`**/weddings/${weddingId}/dashboard`);
+          await direct.close();
+        });
         await page.setViewportSize({ width: 360, height: 800 });
         await page.goto(path + "?locale=nl");
-        await expect(page.getByRole("article")).toContainText(name);
-        await page.getByRole("button", { name: /Groep bewerken/ }).click();
+        const mobileGroup = page.getByRole("article").filter({ hasText: name });
+        await expect(mobileGroup).toBeVisible();
+        await mobileGroup
+          .getByRole("button", { name: /Groep bewerken/ })
+          .click();
         await expect(page.getByRole("checkbox")).toBeChecked();
         await expect(page.getByRole("dialog")).toBeVisible();
         expect(

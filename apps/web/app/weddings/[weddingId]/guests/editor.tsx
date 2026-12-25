@@ -87,6 +87,8 @@ export function GuestEditor({
     () =>
       guard?.register({
         save: () => saveRef.current(true),
+        // Unmount the editor and its online listener even if Back stays here.
+        discard: () => onClose("cancel"),
         labels: {
           title: m.unsavedTitle,
           description: l.unsaved,
@@ -96,7 +98,7 @@ export function GuestEditor({
           saveFailed: l.saveError,
         },
       }),
-    [guard, l, m],
+    [guard, l, m, onClose],
   );
   useEffect(() => {
     if (failure !== "offline") return;
@@ -203,7 +205,7 @@ export function GuestEditor({
         }
         if (!response.ok) throw new Error();
         guestGroupResponseSchema.parse(await response.json());
-        if (!navigate) onClose("saved");
+        onClose("saved");
         return true;
       }
       return false;

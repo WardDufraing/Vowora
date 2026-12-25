@@ -68,11 +68,14 @@ interface NavigationGuardLabels {
 
 export type GuardSaveResult = boolean | { invalidFieldId: string };
 
+interface GuardedForm {
+  readonly save: () => Promise<GuardSaveResult>;
+  readonly discard?: () => void;
+  readonly labels: NavigationGuardLabels;
+}
+
 interface WorkspaceNavigationGuard {
-  readonly register: (input: {
-    readonly save: () => Promise<GuardSaveResult>;
-    readonly labels: NavigationGuardLabels;
-  }) => () => void;
+  readonly register: (input: GuardedForm) => () => void;
   readonly setDirty: (dirty: boolean) => void;
   readonly setFormSaving: (
     saving: boolean,
@@ -345,7 +348,7 @@ export function AppShell({
   const [savingNavigation, setSavingNavigation] = useState(false);
   const [navigationSaveFailed, setNavigationSaveFailed] = useState(false);
   const [guardLabels, setGuardLabels] = useState(defaultNavigationGuardLabels);
-  const saveRef = useRef<(() => Promise<GuardSaveResult>) | null>(null);
+  const formRef = useRef<GuardedForm | null>(null);
   const formSaving = useRef(false);
   const historyGuardRef = useRef(false);
   const bypassHistoryRef = useRef(false);
@@ -364,10 +367,10 @@ export function AppShell({
   const returnFocusRef = useRef<HTMLElement | null>(null);
   const register = useCallback<WorkspaceNavigationGuard["register"]>(
     (input) => {
-      saveRef.current = input.save;
+      formRef.current = input;
       setGuardLabels(input.labels);
       return () => {
-        saveRef.current = null;
+        formRef.current = null;
         formSaving.current = false;
         // A retry can finish or access can be revoked while the prompt is
         // open. Never leave a Save action attached to an unmounted form.
@@ -501,7 +504,9 @@ export function AppShell({
       if (pending.kind === "back") {
         bypassHistoryRef.current = true;
         historyGuardRef.current = false;
-        window.history.go(-2);
+        // A tab opened directly on this page has only the page and its
+        // synthetic guard entry. Going back two entries would do nothing.
+        window.history.go(window.history.length === 2 ? -1 : -2);
       } else {
         afterGuardEntry(() => push(pending.href));
       }
@@ -509,10 +514,10 @@ export function AppShell({
     [afterGuardEntry, push],
   );
   const saveAndProceed = useCallback(async () => {
-    if (!pendingNavigation || !saveRef.current) return;
+    if (!pendingNavigation || !formRef.current) return;
     setSavingNavigation(true);
     setNavigationSaveFailed(false);
-    const saved = await saveRef.current();
+    const saved = await formRef.current.save();
     setSavingNavigation(false);
     if (typeof saved === "object") {
       // The form's identified field becomes reachable after the modal closes.
@@ -647,7 +652,11 @@ export function AppShell({
               <button
                 className="button button--secondary"
                 disabled={savingNavigation}
-                onClick={() => pendingNavigation && proceed(pendingNavigation)}
+                onClick={() => {
+                  if (!pendingNavigation) return;
+                  formRef.current?.discard?.();
+                  proceed(pendingNavigation);
+                }}
                 type="button"
               >
                 {guardLabels.discard}
