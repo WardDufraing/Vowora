@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 import AxeBuilder from "@axe-core/playwright";
-import { expect, test } from "@playwright/test";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
 import {
   parseTestMigrationConfig,
   withIsolatedTestSchema,
@@ -480,9 +486,16 @@ test("guest totals, confirmation, conflict recovery and current access from the 
   );
 });
 
-test("a lost PATCH response requires review before saving a reversed confirmation", async ({
-  browser,
-}) => {
+type Directory = {
+  page: Page;
+  partner: BrowserContext;
+  path: string;
+  api: string;
+};
+async function withDirectory(
+  browser: Browser,
+  run: (directory: Directory) => Promise<void>,
+) {
   test.skip(
     !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
     "Requires disposable local PostgreSQL",
@@ -504,75 +517,178 @@ test("a lost PATCH response requires review before saving a reversed confirmatio
         const [owner, partner] = contexts;
         const path = `/weddings/${weddingId}/guests`;
         const api = "/api/v1" + path;
-        const initial = {
-          name: "Synthetic household",
-          adults: 2,
-          children: 1,
-          confirmed: false,
-        };
-        const created = await partner.request.post(api, {
-          headers: { origin: base },
-          data: { ...initial, requestId: randomUUID() },
-        });
-        expect(created.status()).toBe(201);
-        const url = api + "/" + (await created.json()).data.id;
-        const saved = async () =>
-          (await (await partner.request.get(url)).json()).data;
-        const page = await owner.newPage();
-        await page.goto(path);
-        await page
-          .getByRole("button", { name: /Edit group.*Synthetic/ })
-          .click();
-        const confirmed = page.getByRole("checkbox", { name: /whole group/ });
-        const adults = page.getByRole("textbox", { name: "Adults" });
-        const save = page.getByRole("button", { name: "Save group" });
-        await confirmed.check();
-        await page.route(
-          url,
-          async (route) => {
-            expect(route.request().method()).toBe("PATCH");
-            const response = await route.fetch();
-            expect(response.status()).toBe(200);
-            await owner.setOffline(true);
-            await route.abort();
-          },
-          { times: 1 },
-        );
-        try {
-          await save.click();
-          await expect(page.getByRole("alert")).toContainText("Offline");
-          await confirmed.uncheck();
-          await adults.fill("3");
-        } finally {
-          await owner.setOffline(false);
-        }
-        await expect(page.getByRole("alert")).toContainText(
-          "Adults 2 · Children 1 · Confirmed",
-        );
-        await expect(confirmed).not.toBeChecked();
-        await expect(adults).toHaveValue("3");
-        expect(await saved()).toMatchObject({
-          ...initial,
-          confirmed: true,
-          version: 2,
-        });
-        await save.click();
-        await expect(page.getByText("Group saved.")).toBeVisible();
-        expect(await saved()).toMatchObject({
-          ...initial,
-          adults: 3,
-          version: 3,
-        });
-        const totals = page.locator(".guest-totals");
-        await expect(totals).toContainText(
-          /Confirmed\s*0\s*Adults 0 · Children 0/,
-        );
-        await expect(totals).toContainText(
-          /Unconfirmed\s*4\s*Adults 3 · Children 1/,
-        );
+        await run({ page: await owner.newPage(), partner, path, api });
       } finally {
         await close();
       }
     },
   );
+}
+
+const initial = {
+  name: "Synthetic household",
+  adults: 2,
+  children: 1,
+  confirmed: false,
+};
+
+async function loseResponse(page: Page, url: string, method: "PATCH" | "POST") {
+  await page.route(
+    url,
+    async (route) => {
+      expect(route.request().method()).toBe(method);
+      const response = await route.fetch();
+      expect(response.status()).toBe(method === "PATCH" ? 200 : 201);
+      await page.context().setOffline(true);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Save group" }).click();
+  await expect(page.getByRole("alert")).toContainText("Offline");
+}
+
+async function interruptConfirmation({ page, partner, path, api }: Directory) {
+  const created = await partner.request.post(api, {
+    headers: { origin: base },
+    data: { ...initial, requestId: randomUUID() },
+  });
+  expect(created.status()).toBe(201);
+  const url = api + "/" + (await created.json()).data.id;
+  const saved = async () =>
+    (await (await partner.request.get(url)).json()).data;
+  await page.evaluate((url) => location.replace(url), base + path);
+  await page.waitForURL(base + path);
+  await page.getByRole("button", { name: /Edit group.*Synthetic/ }).click();
+  const confirmed = page.getByRole("checkbox", { name: /whole group/ });
+  await confirmed.check();
+  await loseResponse(page, url, "PATCH");
+  expect(await saved()).toMatchObject({
+    ...initial,
+    confirmed: true,
+    version: 2,
+  });
+  return { url, saved, confirmed };
+}
+
+test("a lost PATCH response requires review before saving a reversed confirmation", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { saved, confirmed } = await interruptConfirmation(directory);
+    const adults = page.getByRole("textbox", { name: "Adults" });
+    await confirmed.uncheck();
+    await adults.fill("3");
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 2 · Children 1 · Confirmed",
+    );
+    await expect(confirmed).not.toBeChecked();
+    await expect(adults).toHaveValue("3");
+    expect(await saved()).toMatchObject({
+      ...initial,
+      confirmed: true,
+      version: 2,
+    });
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      version: 3,
+    });
+    const totals = page.locator(".guest-totals");
+    await expect(totals).toContainText(/Confirmed\s*0\s*Adults 0 · Children 0/);
+    await expect(totals).toContainText(
+      /Unconfirmed\s*4\s*Adults 3 · Children 1/,
+    );
+  });
 });
+
+test("reconnecting after a lost response protects a partner's reversal", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { url, saved, confirmed } = await interruptConfirmation(directory);
+    const reversal = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, expectedVersion: 2 },
+    });
+    expect(reversal.status()).toBe(200);
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 2 · Children 1 · Unconfirmed",
+    );
+    await expect(confirmed).toBeChecked();
+    expect(await saved()).toMatchObject({ ...initial, version: 3 });
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      confirmed: true,
+      version: 4,
+    });
+  });
+});
+
+for (const method of ["PATCH", "POST"] as const) {
+  test(
+    "discarding a lost " +
+      method +
+      " response refreshes totals without replaying the write",
+    async ({ browser }) => {
+      await withDirectory(browser, async (directory) => {
+        const { page, path, api, partner } = directory;
+        let writes = 0;
+        page.on("request", (request) => {
+          if (
+            request.url().startsWith(base + api) &&
+            ["PATCH", "POST"].includes(request.method())
+          )
+            writes++;
+        });
+        if (method === "PATCH") {
+          await interruptConfirmation(directory);
+          await page.goBack();
+          await page
+            .getByRole("dialog", { name: "Unsaved changes" })
+            .getByRole("button", { name: "Discard" })
+            .click();
+        } else {
+          await page.goto(path);
+          await page.getByRole("button", { name: "Add group" }).click();
+          await page
+            .getByRole("textbox", { name: "Group name" })
+            .fill(initial.name);
+          await page.getByRole("textbox", { name: "Adults" }).fill("2");
+          await page.getByRole("textbox", { name: "Children" }).fill("1");
+          await page.getByRole("checkbox").check();
+          await loseResponse(page, api, "POST");
+          await page.getByRole("button", { name: "Cancel" }).click();
+          await page.getByRole("button", { name: "Discard" }).click();
+        }
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        const totals = page.locator(".guest-totals");
+        await expect(totals).toHaveCount(0);
+        await page.context().setOffline(false);
+        await expect(totals).toContainText(
+          /Confirmed\s*3\s*Adults 2 · Children 1/,
+        );
+        await expect(totals).toContainText(
+          /Unconfirmed\s*0\s*Adults 0 · Children 0/,
+        );
+        await expect(
+          page.getByRole("row", { name: /Synthetic/ }),
+        ).toHaveAccessibleName(/Synthetic household 2 1 Confirmed/);
+        expect(writes).toBe(1);
+        expect(
+          (await (await partner.request.get(api)).json()).data.items,
+        ).toMatchObject([
+          { ...initial, confirmed: true, version: method === "PATCH" ? 2 : 1 },
+        ]);
+      });
+    },
+  );
+}

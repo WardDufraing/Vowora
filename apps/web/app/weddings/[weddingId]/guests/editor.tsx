@@ -17,7 +17,14 @@ import { guestMessages } from "../../../../lib/guest-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 
 const inputs = ["name", "adults", "children"] as const;
+const fields = [...inputs, "confirmed"] as const;
 type Field = (typeof inputs)[number];
+type InterruptedSave = {
+  // Only these fields could have changed in a lost PATCH at this version.
+  submitted: Set<keyof GuestFields>;
+  // Preserve all pending edits, even if an intermediate read matches them.
+  pending: Set<keyof GuestFields>;
+};
 const fieldId = (field: Field) => "guest-" + field;
 function draftFor(group?: GuestFields) {
   return {
@@ -35,20 +42,24 @@ function reconcile(
   original: GuestGroup,
   current: GuestGroup,
   draft: GuestFields,
-  retryEdits: ReadonlySet<keyof GuestFields> | null,
+  interrupted: InterruptedSave | null,
 ) {
   let conflict = false;
   const merged = { ...draft };
   function reconcileField<K extends keyof GuestFields>(field: K) {
-    if (draft[field] === original[field] && !retryEdits?.has(field))
+    if (draft[field] === original[field] && !interrupted?.pending.has(field)) {
       merged[field] = current[field];
-    else if (
-      current[field] !== original[field] &&
-      current[field] !== draft[field]
-    )
-      conflict = true;
+      return;
+    }
+    if (current[field] === draft[field]) return;
+    // Two writes can hide a reversal. Our PATCH may have committed and
+    // another member may have restored the field to its opening value.
+    const possibleReversal =
+      current.version > original.version + 1 &&
+      interrupted?.submitted.has(field);
+    if (current[field] !== original[field] || possibleReversal) conflict = true;
   }
-  for (const key of [...inputs, "confirmed"] as const) reconcileField(key);
+  for (const key of fields) reconcileField(key);
   return { conflict, merged };
 }
 
@@ -81,9 +92,7 @@ export function GuestEditor({
     "saveError" | "offline" | "conflict" | "duplicate" | null
   >(null);
   const lock = useRef(false);
-  // A PATCH may have committed even if the response was lost. Remember
-  // subsequent edits, including deliberate reversals to the original values.
-  const retryEdits = useRef<Set<keyof GuestFields> | null>(null);
+  const interrupted = useRef<InterruptedSave | null>(null);
   const directoryStale = useRef(false);
   const saveRef = useRef<(navigate: boolean) => Promise<GuardSaveResult>>(
     async () => false,
@@ -93,8 +102,8 @@ export function GuestEditor({
     () =>
       guard?.register({
         save: () => saveRef.current(true),
-        // Back can stay on this page. Refresh a known stale directory, but
-        // keep an ordinary offline discard free of network requests.
+        // Back can stay on this page. A conflict or a lost response means
+        // the displayed totals may be stale even when the draft is discarded.
         discard: () => onClose(directoryStale.current ? "refresh" : "cancel"),
         labels: {
           title: m.unsavedTitle,
@@ -125,7 +134,7 @@ export function GuestEditor({
     key: K,
     value: (typeof draft)[K],
   ) {
-    retryEdits.current?.add(key);
+    interrupted.current?.pending.add(key);
     setDraft({ ...draft, [key]: value });
     setDirty(true);
     guard?.setDirty(true);
@@ -150,14 +159,14 @@ export function GuestEditor({
     setDiscard(false);
     if (navigate && failure === "conflict") return feedback;
     if (!navigate) guard?.setFormSaving(true);
-    const fields = guestFieldsSchema.safeParse({
+    const parsed = guestFieldsSchema.safeParse({
       ...draft,
       adults: count(draft.adults),
       children: count(draft.children),
     });
-    if (!fields.success) {
+    if (!parsed.success) {
       const errors = inputs.filter((key) =>
-        fields.error.issues.some((issue) => issue.path[0] === key),
+        parsed.error.issues.some((issue) => issue.path[0] === key),
       );
       setInvalid(errors);
       const id = fieldId(errors[0]);
@@ -178,10 +187,12 @@ export function GuestEditor({
       onClose("denied");
       return { invalidFieldId: "guest-denied" };
     };
+    let original = source,
+      values = parsed.data;
+    let writing = false;
     try {
-      let original = source,
-        values = fields.data;
       for (let attempt = 0; attempt < 2; attempt++) {
+        writing = true;
         const response = await fetch(path, {
           method: original ? "PATCH" : "POST",
           headers,
@@ -193,6 +204,7 @@ export function GuestEditor({
         });
         if (response.status === 401 || response.status === 403) return deny();
         if (response.status === 409) {
+          writing = false;
           directoryStale.current = true;
           if (!original) {
             setFailure("duplicate");
@@ -208,8 +220,10 @@ export function GuestEditor({
             original,
             current,
             values,
-            retryEdits.current,
+            interrupted.current,
           );
+          // Any next PATCH targets the newly loaded version.
+          interrupted.current?.submitted.clear();
           setSource(current);
           setDraft(draftFor(merged));
           if (conflict || attempt > 0) {
@@ -227,7 +241,20 @@ export function GuestEditor({
       }
       return false;
     } catch {
-      if (source) retryEdits.current ??= new Set();
+      directoryStale.current = true;
+      if (original) {
+        const retry = (interrupted.current ??= {
+          submitted: new Set(),
+          pending: new Set(),
+        });
+        if (writing) {
+          for (const key of fields) {
+            if (values[key] === original[key]) continue;
+            retry.submitted.add(key);
+            retry.pending.add(key);
+          }
+        }
+      }
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
     } finally {
@@ -330,7 +357,7 @@ export function GuestEditor({
                     <button
                       type="button"
                       onClick={() => {
-                        retryEdits.current = null;
+                        interrupted.current = null;
                         setDraft(draftFor(source));
                         setInvalid([]);
                         setFailure(null);

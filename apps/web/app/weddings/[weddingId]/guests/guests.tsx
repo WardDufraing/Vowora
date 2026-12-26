@@ -71,13 +71,25 @@ export function Guests({
       setResults(data);
       setStatus("ready");
     }
-    void read().catch(() => {
-      if (!controller.signal.aborted) {
-        setStatus("failed");
-        setResults(undefined);
-      }
-    });
-    return () => controller.abort();
+    function failed() {
+      if (controller.signal.aborted) return;
+      setStatus("failed");
+      setResults(undefined);
+      // Discard unmounts the editor and cancels its pending write. Only
+      // re-read the directory when the connection is available again.
+      if (!navigator.onLine)
+        window.addEventListener("online", refresh, { once: true });
+    }
+    function refresh() {
+      setStatus("loading");
+      void read().catch(failed);
+    }
+    if (navigator.onLine) refresh();
+    else failed();
+    return () => {
+      controller.abort();
+      window.removeEventListener("online", refresh);
+    };
   }, [api, tag, cursors]);
 
   function action(group: GuestGroup | "new") {

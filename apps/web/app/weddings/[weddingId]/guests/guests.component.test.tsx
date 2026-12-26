@@ -253,3 +253,100 @@ it("still merges untouched fields after editing an interrupted save", async () =
     expectedVersion: 2,
   });
 });
+
+it("reviews a possible reversal when an automatic merge loses its response", async () => {
+  const renamed = { ...group, name: "Renamed", version: 2 };
+  const reversed = { ...renamed, children: 1, version: 4 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: renamed, meta }))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: reversed, meta }));
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const adults = screen.getByRole("textbox", { name: "Adults" });
+  fireEvent.change(adults, { target: { value: "5" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.saveError);
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+    name: "Renamed",
+    expectedVersion: 2,
+    adults: 5,
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.conflict);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(adults).toHaveValue("5");
+  expect(screen.getByRole("textbox", { name: "Children" })).toHaveValue("1");
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(adults).toHaveValue("1");
+});
+
+it("does not mistake fields first edited after a failed save for reversed changes", async () => {
+  const current = { ...group, adults: 3, name: "Renamed", version: 3 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...current, children: 4, version: 4 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Adults" }), {
+    target: { value: "3" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.change(screen.getByRole("textbox", { name: "Children" }), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({
+    name: "Renamed",
+    adults: 3,
+    children: 4,
+    expectedVersion: 3,
+  });
+});
+
+it("retains a pending field when the server briefly matches it between two lost responses", async () => {
+  const committed = { ...group, confirmed: false, version: 2 };
+  const reversed = { ...group, version: 3 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: committed, meta }))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: reversed, meta }));
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const confirmed = screen.getByRole("checkbox");
+  fireEvent.click(confirmed);
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.conflict);
+  expect(confirmed).not.toBeChecked();
+  expect(fetch).toHaveBeenCalledTimes(6);
+  expect(onClose).not.toHaveBeenCalled();
+});
