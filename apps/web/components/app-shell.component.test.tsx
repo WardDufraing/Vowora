@@ -288,8 +288,10 @@ describe("responsive application shell", () => {
     vi.unstubAllGlobals();
   });
 
-  it("discards dirty edits for link and browser-back navigation", async () => {
+  it("discards dirty edits and returns past the guard to the preceding page", async () => {
     push.mockClear();
+    // The dirty guard will add a third entry after the preceding page and settings.
+    window.history.pushState({}, "", `/weddings/${weddingId}/settings`);
     const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
     const forward = vi
       .spyOn(window.history, "forward")

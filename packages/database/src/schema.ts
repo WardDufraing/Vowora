@@ -1665,3 +1665,78 @@ export const vendorContactLinks = pgTable(
     }).onDelete("restrict"),
   ],
 );
+
+export const guestGroups = pgTable(
+  "guest_groups",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    creatorActorId: uuid("creator_actor_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    name: text("name").notNull(),
+    adults: integer("adults").notNull(),
+    children: integer("children").notNull(),
+    confirmed: boolean("confirmed").notNull(),
+    version: integer("version").default(1).notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "guest_groups_creator_fk",
+      columns: [t.weddingId, t.creatorActorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    uniqueIndex("guest_groups_request_idx").on(
+      t.weddingId,
+      t.creatorActorId,
+      t.requestId,
+    ),
+    index("guest_groups_directory_idx").on(
+      t.weddingId,
+      sql`lower(${t.name})`,
+      t.id,
+    ),
+    check(
+      "guest_groups_shape",
+      sql`length(btrim(${t.name})) between 1 and 200 and ${t.adults} >= 0 and ${t.children} >= 0 and ${t.version} > 0`,
+    ),
+  ],
+);
+
+// DEC-737–739. Keep personal field changes separate from operational events.
+// Activity survives a future permanent deletion (DEC-733).
+export const guestActivity = pgTable(
+  "guest_activity",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    groupId: uuid("group_id").notNull(),
+    version: integer("version").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    previous: jsonb("previous")
+      .$type<Partial<import("@vowora/contracts").GuestFields>>()
+      .notNull(),
+    current: jsonb("current")
+      .$type<Partial<import("@vowora/contracts").GuestFields>>()
+      .notNull(),
+  },
+  (t) => [
+    foreignKey({
+      name: "guest_activity_actor_fk",
+      columns: [t.weddingId, t.actorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    uniqueIndex("guest_activity_version_idx").on(
+      t.weddingId,
+      t.groupId,
+      t.version,
+    ),
+  ],
+);

@@ -1,0 +1,769 @@
+import { randomUUID } from "node:crypto";
+import AxeBuilder from "@axe-core/playwright";
+import {
+  expect,
+  test,
+  type Browser,
+  type BrowserContext,
+  type Page,
+} from "@playwright/test";
+import {
+  parseTestMigrationConfig,
+  withIsolatedTestSchema,
+} from "@vowora/database/testing";
+import { base, weddingBrowser } from "./support/wedding-browser.mjs";
+
+test("guest totals, confirmation, conflict recovery and current access from the workspace", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90_000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { contexts, identities, weddingId, foreignWeddingId, close } =
+        await weddingBrowser(
+          browser,
+          config.connectionString,
+          client,
+          schemaName,
+        );
+      try {
+        const [owner, partner, helper, , foreign] = contexts;
+        const path = `/weddings/${weddingId}/guests`,
+          api = "/api/v1" + path;
+        const page = await owner.newPage();
+        const button = (name: string) =>
+          page.getByRole("button", { name, exact: true });
+        const add = button("Add group");
+        const save = button("Save group");
+        const adults = page.getByRole("textbox", { name: "Adults" });
+        const children = page.getByRole("textbox", { name: "Children" });
+        const name = "Synthetic household";
+        const edit = page.getByRole("button", {
+          name: /Edit group.*Synthetic/,
+        });
+        const summary = page.locator(".guest-totals");
+        await page.goto(`/weddings/${weddingId}/dashboard`);
+        await page.getByRole("link", { name: "Guests", exact: true }).click();
+        await expect(
+          page.getByRole("heading", { name: "No guest groups yet" }),
+        ).toBeVisible();
+        await add.click();
+        await expect(
+          page.getByRole("textbox", { name: "Group name" }),
+        ).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(add).toBeFocused();
+        await add.click();
+        await page.getByRole("textbox", { name: "Group name" }).fill(name);
+        await adults.fill("-1");
+        await children.fill("0.5");
+        await save.click();
+        await expect(adults).toBeFocused();
+        await expect(children).toHaveAccessibleDescription(/whole number/);
+        await adults.fill("3");
+        await children.fill("2");
+        await save.click();
+        await expect(summary).toContainText(
+          /Unconfirmed\s*5\s*Adults 3 · Children 2/,
+        );
+        await expect(summary).toContainText(
+          /All listed\s*5\s*Adults 3 · Children 2/,
+        );
+        await edit.click();
+        await adults.fill("2");
+        await children.fill("1");
+        await page.getByRole("checkbox", { name: /whole group/ }).check();
+        await save.click();
+        await expect(summary).toContainText(
+          /Confirmed\s*3\s*Adults 2 · Children 1/,
+        );
+        await expect(summary).toContainText(
+          /Unconfirmed\s*0\s*Adults 0 · Children 0/,
+        );
+        await expect(summary).toContainText(
+          /All listed\s*3\s*Adults 2 · Children 1/,
+        );
+        const initial = await owner.request.get(api);
+        expect(initial.headers()["cache-control"]).toContain("no-store");
+        const [record] = (await initial.json()).data.items;
+        expect(record).toEqual({
+          id: expect.any(String),
+          name,
+          adults: 2,
+          children: 1,
+          confirmed: true,
+          version: 2,
+        });
+        const url = api + "/" + record.id;
+        const headers = { origin: base };
+        const patch = {
+          name,
+          adults: 1,
+          children: 1,
+          confirmed: true,
+          expectedVersion: 2,
+        };
+        await edit.click();
+        await adults.fill("4");
+        expect(
+          (await partner.request.patch(url, { headers, data: patch })).status(),
+        ).toBe(200);
+        await save.click();
+        await expect(page.getByRole("alert")).toContainText(
+          "This group changed",
+        );
+        await expect(page.getByRole("alert")).toContainText("Adults 1");
+        await expect(adults).toHaveValue("4");
+        await adults.fill("2");
+        await save.click();
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await expect(summary).toContainText(
+          /Confirmed\s*3\s*Adults 2 · Children 1/,
+        );
+        await test.step("Back cannot conceal or overwrite an overlapping change", async () => {
+          await edit.click();
+          await adults.fill("5");
+          const update = await partner.request.patch(url, {
+            headers,
+            data: { ...patch, adults: 9, expectedVersion: 4 },
+          });
+          expect(update.status()).toBe(200);
+          for (let attempt = 0; attempt < 2; attempt++) {
+            await page.goBack();
+            const prompt = page.getByRole("dialog", {
+              name: "Unsaved changes",
+            });
+            await prompt
+              .getByRole("button", { name: "Save", exact: true })
+              .click();
+            await expect(prompt).toHaveCount(0);
+            await expect(page.getByRole("alert")).toBeFocused();
+            await expect(page.getByRole("alert")).toContainText("Adults 9");
+            await expect(adults).toHaveValue("5");
+            expect(
+              (await (await partner.request.get(url)).json()).data,
+            ).toMatchObject({ adults: 9, version: 5 });
+          }
+          await button("Use saved values").click();
+          await expect(adults).toHaveValue("9");
+          await save.click();
+          await expect(summary).toContainText(
+            /Confirmed\s*10\s*Adults 9 · Children 1/,
+          );
+        });
+        await test.step("failed guarded saves return to the draft and reconnect without leaving a stale prompt", async () => {
+          await edit.click();
+          await adults.fill("3");
+          await page.goBack();
+          const prompt = page.getByRole("dialog", { name: "Unsaved changes" });
+          await expect(prompt).toBeVisible();
+          let release!: () => void;
+          let received = false;
+          const held = new Promise<void>((resolve) => {
+            release = resolve;
+          });
+          await owner.setOffline(true);
+          try {
+            await prompt
+              .getByRole("button", { name: "Save", exact: true })
+              .click();
+            await expect(prompt).toHaveCount(0);
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await expect(adults).toHaveValue("3");
+            await children.fill("2");
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await page.goBack();
+            await expect(prompt).toBeVisible();
+            await page.route(
+              url,
+              async (route) => {
+                const response = await route.fetch();
+                received = response.ok();
+                await held;
+                await route.fulfill({ response });
+              },
+              { times: 1 },
+            );
+          } finally {
+            await owner.setOffline(false);
+          }
+          try {
+            await expect.poll(() => received).toBe(true);
+            await expect(prompt).toHaveCount(0);
+            await expect(button("Saving…")).toBeDisabled();
+            await page.goBack();
+            await expect(prompt).toHaveCount(0);
+            await expect(button("Saving…")).toBeDisabled();
+          } finally {
+            release();
+          }
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+          await expect(summary).toContainText(
+            /Confirmed\s*5\s*Adults 3 · Children 2/,
+          );
+          expect(
+            (await (await partner.request.get(url)).json()).data,
+          ).toMatchObject({ adults: 3, children: 2, version: 6 });
+        });
+        await test.step("an invalid reconnect returns focus from Back to the first invalid count", async () => {
+          await edit.click();
+          await adults.fill("4");
+          const prompt = page.getByRole("dialog", { name: "Unsaved changes" });
+          await owner.setOffline(true);
+          try {
+            await save.click();
+            await expect(page.getByRole("alert")).toContainText("Offline");
+            await adults.fill("");
+            await children.fill("3");
+            await page.goBack();
+            await expect(prompt).toBeVisible();
+          } finally {
+            await owner.setOffline(false);
+          }
+          await expect(prompt).toHaveCount(0);
+          await expect(adults).toHaveAccessibleDescription(/whole number/);
+          await expect(adults).toBeFocused();
+          await expect(children).toHaveValue("3");
+          expect(
+            (await (await partner.request.get(url)).json()).data,
+          ).toMatchObject({ adults: 3, children: 2, version: 6 });
+          await button("Cancel").click();
+          await button("Discard").click();
+          await expect(page.getByRole("dialog")).toHaveCount(0);
+        });
+        expect((await owner.request.patch(url, { data: patch })).status()).toBe(
+          403,
+        );
+        expect(
+          (
+            await owner.request.patch(url, {
+              headers,
+              data: { ...patch, adults: -1 },
+            })
+          ).status(),
+        ).toBe(400);
+        expect(
+          (await owner.request.get(api + "?limit=1&limit=2")).status(),
+        ).toBe(400);
+        expect((await owner.request.get(api + "?sort=other")).status()).toBe(
+          400,
+        );
+        expect(
+          (
+            await foreign.request.get(
+              "/api/v1/weddings/" + foreignWeddingId + "/guests/" + record.id,
+            )
+          ).status(),
+        ).toBe(403);
+        for (const context of [helper, foreign]) {
+          for (const target of [api, url]) {
+            const response = await context.request.get(target);
+            expect(response.status()).toBe(403);
+            expect(await response.text()).not.toContain(name);
+          }
+        }
+        const setView = async (allow: boolean) =>
+          client.query(
+            "update wedding_memberships set permission_overrides=$1::jsonb,permission_scope_version=permission_scope_version+1 where id=$2",
+            [
+              JSON.stringify(
+                allow
+                  ? [
+                      {
+                        area: "guests",
+                        action: "view",
+                        effect: "allow",
+                        scope: "workspace",
+                      },
+                    ]
+                  : [],
+              ),
+              identities[2].membershipId,
+            ],
+          );
+        await setView(true);
+        const viewer = await helper.newPage();
+        await viewer.goto(path);
+        await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
+        await expect(
+          viewer.getByRole("button", { name: /Add group|Edit group/ }),
+        ).toHaveCount(0);
+        expect(
+          (await helper.request.patch(url, { headers, data: patch })).status(),
+        ).toBe(403);
+        await viewer.goto("/weddings/" + weddingId + "/dashboard");
+        await setView(false);
+        await viewer.goBack();
+        await expect(
+          viewer.getByText("These guests are unavailable."),
+        ).toBeVisible();
+        expect(await viewer.content()).not.toContain(name);
+        await test.step("Back from a new tab discards a pending retry and completes a later Save", async () => {
+          const direct = await owner.newPage();
+          await direct.evaluate((url) => location.replace(url), base + path);
+          await direct.waitForURL(base + path);
+          const open = direct.getByRole("button", { name: "Add group" });
+          const prompt = direct.getByRole("dialog", {
+            name: "Unsaved changes",
+          });
+          const fillGroup = async (label: string) => {
+            await open.click();
+            await direct
+              .getByRole("textbox", { name: "Group name" })
+              .fill(label);
+            await direct.getByRole("textbox", { name: "Adults" }).fill("2");
+            await direct.getByRole("textbox", { name: "Children" }).fill("0");
+          };
+          await expect(open).toBeVisible();
+          expect(await direct.evaluate(() => history.length)).toBe(1);
+          await fillGroup("Discarded group");
+          const childCount = direct.getByRole("textbox", { name: "Children" });
+          await expect(childCount).toBeFocused();
+          for (const action of ["Stay", "Escape"]) {
+            await direct.goBack();
+            await expect(
+              prompt.getByRole("button", { name: "Save", exact: true }),
+            ).toBeFocused();
+            if (action === "Stay")
+              await prompt.getByRole("button", { name: "Stay" }).click();
+            else await direct.keyboard.press("Escape");
+            await expect(prompt).toHaveCount(0);
+            await expect(childCount).toBeFocused();
+          }
+          let writes = 0;
+          await owner.setOffline(true);
+          try {
+            await direct.getByRole("button", { name: "Save group" }).click();
+            await expect(direct.getByRole("alert")).toContainText("Offline");
+            direct.on("request", (request) => {
+              if (request.method() === "POST" && request.url() === base + api)
+                writes++;
+            });
+            await direct.goBack();
+            await prompt.getByRole("button", { name: "Discard" }).click();
+            await expect(prompt).toHaveCount(0);
+            await expect(direct.getByRole("dialog")).toHaveCount(0);
+          } finally {
+            await owner.setOffline(false);
+          }
+          await direct.waitForFunction(() => navigator.onLine);
+          const groups = async () =>
+            (await (await partner.request.get(api)).json()).data.items;
+          expect(await groups()).toEqual([expect.objectContaining({ name })]);
+          expect(writes).toBe(0);
+
+          await fillGroup("Saved group");
+          await direct.goBack();
+          await prompt
+            .getByRole("button", { name: "Save", exact: true })
+            .click();
+          await expect(direct.getByRole("dialog")).toHaveCount(0);
+          await expect(direct.getByText("Group saved.")).toBeVisible();
+          await expect(
+            direct.getByRole("rowheader", { name: "Saved group" }),
+          ).toBeVisible();
+          expect(await groups()).toEqual([
+            expect.objectContaining({
+              name: "Saved group",
+              adults: 2,
+              version: 1,
+            }),
+            expect.objectContaining({ name }),
+          ]);
+          expect(writes).toBe(1);
+          const onGuardEntry = () =>
+            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
+          await expect.poll(onGuardEntry).toBe(false);
+          const editSaved = direct.getByRole("button", {
+            name: /Edit group.*Saved group/,
+          });
+          await editSaved.click();
+          await direct.getByRole("textbox", { name: "Adults" }).fill("3");
+          await expect.poll(onGuardEntry).toBe(true);
+          await direct.goBack();
+          await prompt.getByRole("button", { name: "Stay" }).click();
+          await expect(
+            direct.getByRole("textbox", { name: "Adults" }),
+          ).toBeFocused();
+          await direct.getByRole("button", { name: "Save group" }).click();
+          await expect(direct.getByRole("dialog")).toHaveCount(0);
+          const [savedGroup] = await groups();
+          expect(savedGroup).toMatchObject({
+            name: "Saved group",
+            adults: 3,
+            version: 2,
+          });
+          expect(writes).toBe(1);
+          await test.step("Discard after a conflict refreshes the group and totals", async () => {
+            await editSaved.click();
+            await direct.getByRole("textbox", { name: "Adults" }).fill("4");
+            const latest = {
+              name: savedGroup.name,
+              adults: 10,
+              children: 2,
+              confirmed: true,
+            };
+            const update = await partner.request.patch(
+              api + "/" + savedGroup.id,
+              {
+                headers,
+                data: { ...latest, expectedVersion: savedGroup.version },
+              },
+            );
+            expect(update.status()).toBe(200);
+            await direct.getByRole("button", { name: "Save group" }).click();
+            await expect(direct.getByRole("alert")).toContainText(
+              "Adults 10 · Children 2 · Confirmed",
+            );
+            await direct.goBack();
+            await prompt.getByRole("button", { name: "Discard" }).click();
+            await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect(
+              direct.getByRole("row", { name: /Saved group/ }),
+            ).toHaveAccessibleName(/Saved group 10 2 Confirmed/);
+            const totals = direct.locator(".guest-totals");
+            await expect(totals).toContainText(
+              /Confirmed\s*17\s*Adults 13 · Children 4/,
+            );
+            await expect(totals).toContainText(
+              /Unconfirmed\s*0\s*Adults 0 · Children 0/,
+            );
+            expect((await groups())[0]).toMatchObject({
+              ...latest,
+              version: 3,
+            });
+          });
+          await direct
+            .getByRole("link", { name: "Dashboard", exact: true })
+            .click();
+          await direct.waitForURL(`**/weddings/${weddingId}/dashboard`);
+          await direct.close();
+        });
+        await page.setViewportSize({ width: 360, height: 800 });
+        await page.goto(path + "?locale=nl");
+        const mobileGroup = page.getByRole("article").filter({ hasText: name });
+        await expect(mobileGroup).toBeVisible();
+        await mobileGroup
+          .getByRole("button", { name: /Groep bewerken/ })
+          .click();
+        await expect(page.getByRole("checkbox")).toBeChecked();
+        await expect(page.getByRole("dialog")).toBeVisible();
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= innerWidth,
+          ),
+        ).toBe(true);
+        expect((await new AxeBuilder({ page }).analyze()).violations).toEqual(
+          [],
+        );
+        const secretDraft = "Private draft";
+        await page
+          .getByRole("textbox", { name: "Groepsnaam" })
+          .fill(secretDraft);
+        await owner.addCookies(await partner.cookies(base));
+        await button("Groep opslaan").click();
+        await expect(
+          page.getByText("Deze gasten zijn niet beschikbaar."),
+        ).toBeVisible();
+        expect(await page.content()).not.toContain(name);
+        expect(await page.content()).not.toContain(secretDraft);
+        expect((await (await partner.request.get(url)).json()).data.name).toBe(
+          name,
+        );
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+
+type Directory = {
+  page: Page;
+  partner: BrowserContext;
+  path: string;
+  api: string;
+};
+async function withDirectory(
+  browser: Browser,
+  run: (directory: Directory) => Promise<void>,
+) {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { contexts, weddingId, close } = await weddingBrowser(
+        browser,
+        config.connectionString,
+        client,
+        schemaName,
+      );
+      try {
+        const [owner, partner] = contexts;
+        const path = `/weddings/${weddingId}/guests`;
+        const api = "/api/v1" + path;
+        await run({ page: await owner.newPage(), partner, path, api });
+      } finally {
+        await close();
+      }
+    },
+  );
+}
+
+const initial = {
+  name: "Synthetic household",
+  adults: 2,
+  children: 1,
+  confirmed: false,
+};
+
+async function loseResponse(page: Page, url: string, method: "PATCH" | "POST") {
+  await page.route(
+    url,
+    async (route) => {
+      expect(route.request().method()).toBe(method);
+      const response = await route.fetch();
+      expect(response.status()).toBe(method === "PATCH" ? 200 : 201);
+      await page.context().setOffline(true);
+      await route.abort();
+    },
+    { times: 1 },
+  );
+  await page.getByRole("button", { name: "Save group" }).click();
+  await expect(page.getByRole("alert")).toContainText("Offline");
+}
+
+async function draftConfirmation({ page, partner, path, api }: Directory) {
+  const created = await partner.request.post(api, {
+    headers: { origin: base },
+    data: { ...initial, requestId: randomUUID() },
+  });
+  expect(created.status()).toBe(201);
+  const url = api + "/" + (await created.json()).data.id;
+  const saved = async () =>
+    (await (await partner.request.get(url)).json()).data;
+  await page.evaluate((url) => location.replace(url), base + path);
+  await page.waitForURL(base + path);
+  await page.getByRole("button", { name: /Edit group.*Synthetic/ }).click();
+  const confirmed = page.getByRole("checkbox", { name: /whole group/ });
+  await confirmed.check();
+  return { url, saved, confirmed };
+}
+
+async function interruptConfirmation(directory: Directory) {
+  const { url, saved, confirmed } = await draftConfirmation(directory);
+  await loseResponse(directory.page, url, "PATCH");
+  expect(await saved()).toMatchObject({
+    ...initial,
+    confirmed: true,
+    version: 2,
+  });
+  return { url, saved, confirmed };
+}
+
+test("a lost PATCH response requires review before saving a reversed confirmation", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { saved, confirmed } = await interruptConfirmation(directory);
+    const adults = page.getByRole("textbox", { name: "Adults" });
+    await confirmed.uncheck();
+    await adults.fill("3");
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 2 · Children 1 · Confirmed",
+    );
+    await expect(confirmed).not.toBeChecked();
+    await expect(adults).toHaveValue("3");
+    expect(await saved()).toMatchObject({
+      ...initial,
+      confirmed: true,
+      version: 2,
+    });
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      version: 3,
+    });
+    const totals = page.locator(".guest-totals");
+    await expect(totals).toContainText(/Confirmed\s*0\s*Adults 0 · Children 0/);
+    await expect(totals).toContainText(
+      /Unconfirmed\s*4\s*Adults 3 · Children 1/,
+    );
+  });
+});
+
+test("reconnecting after a lost response protects a partner's reversal", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { url, saved, confirmed } = await interruptConfirmation(directory);
+    const reversal = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, expectedVersion: 2 },
+    });
+    expect(reversal.status()).toBe(200);
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 2 · Children 1 · Unconfirmed",
+    );
+    await expect(confirmed).toBeChecked();
+    expect(await saved()).toMatchObject({ ...initial, version: 3 });
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      confirmed: true,
+      version: 4,
+    });
+  });
+});
+
+test("a lost automatic retry keeps confirmation pending across a matching read", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { url, saved, confirmed } = await draftConfirmation(directory);
+    const adults = page.getByRole("textbox", { name: "Adults" });
+    const children = page.getByRole("textbox", { name: "Children" });
+    const save = page.getByRole("button", { name: "Save group" });
+    await adults.fill("3");
+    const update = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, confirmed: true, expectedVersion: 1 },
+    });
+    expect(update.status()).toBe(200);
+    // Let the first PATCH and its conflict read finish. Only lose the
+    // response to the automatic retry against the partner's version.
+    await page.route(
+      url,
+      async (route) => {
+        const request = route.request();
+        if (
+          request.method() !== "PATCH" ||
+          request.postDataJSON().expectedVersion !== 2
+        )
+          return route.continue();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await page.context().setOffline(true);
+        await route.abort();
+      },
+      { times: 3 },
+    );
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Offline");
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      confirmed: true,
+      version: 3,
+    });
+    const reversal = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, adults: 3, expectedVersion: 3 },
+    });
+    expect(reversal.status()).toBe(200);
+    await children.fill("2");
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 3 · Children 1 · Unconfirmed",
+    );
+    await expect(confirmed).toBeChecked();
+    await expect(adults).toHaveValue("3");
+    await expect(children).toHaveValue("2");
+    expect(await saved()).toMatchObject({ ...initial, adults: 3, version: 4 });
+    await save.click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      children: 2,
+      confirmed: true,
+      version: 5,
+    });
+    await expect(page.locator(".guest-totals")).toContainText(
+      /Confirmed\s*5\s*Adults 3 · Children 2/,
+    );
+  });
+});
+
+for (const method of ["PATCH", "POST"] as const) {
+  test(
+    "discarding a lost " +
+      method +
+      " response refreshes totals without replaying the write",
+    async ({ browser }) => {
+      await withDirectory(browser, async (directory) => {
+        const { page, path, api, partner } = directory;
+        let writes = 0;
+        page.on("request", (request) => {
+          if (
+            request.url().startsWith(base + api) &&
+            ["PATCH", "POST"].includes(request.method())
+          )
+            writes++;
+        });
+        if (method === "PATCH") {
+          await interruptConfirmation(directory);
+          await page.goBack();
+          await page
+            .getByRole("dialog", { name: "Unsaved changes" })
+            .getByRole("button", { name: "Discard" })
+            .click();
+        } else {
+          await page.goto(path);
+          await page.getByRole("button", { name: "Add group" }).click();
+          await page
+            .getByRole("textbox", { name: "Group name" })
+            .fill(initial.name);
+          await page.getByRole("textbox", { name: "Adults" }).fill("2");
+          await page.getByRole("textbox", { name: "Children" }).fill("1");
+          await page.getByRole("checkbox").check();
+          await loseResponse(page, api, "POST");
+          await page.getByRole("button", { name: "Cancel" }).click();
+          await page.getByRole("button", { name: "Discard" }).click();
+        }
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        const totals = page.locator(".guest-totals");
+        await expect(totals).toHaveCount(0);
+        await page.context().setOffline(false);
+        await expect(totals).toContainText(
+          /Confirmed\s*3\s*Adults 2 · Children 1/,
+        );
+        await expect(totals).toContainText(
+          /Unconfirmed\s*0\s*Adults 0 · Children 0/,
+        );
+        await expect(
+          page.getByRole("row", { name: /Synthetic/ }),
+        ).toHaveAccessibleName(/Synthetic household 2 1 Confirmed/);
+        expect(writes).toBe(1);
+        expect(
+          (await (await partner.request.get(api)).json()).data.items,
+        ).toMatchObject([
+          { ...initial, confirmed: true, version: method === "PATCH" ? 2 : 1 },
+        ]);
+      });
+    },
+  );
+}

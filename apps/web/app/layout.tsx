@@ -1,5 +1,5 @@
-import { nativeContactHistoryScript } from "../lib/workspace-history";
-import { ContactHistory } from "../components/contact-history";
+import { nativeDirectoryHistoryScript } from "../lib/workspace-history";
+import { DirectoryHistory } from "../components/directory-history";
 import type { Metadata } from "next";
 import type { ReactNode } from "react";
 import "@fontsource/dm-sans/400.css";
@@ -20,7 +20,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en" data-theme="system" suppressHydrationWarning>
       <head>
         <script
-          dangerouslySetInnerHTML={{ __html: nativeContactHistoryScript }}
+          dangerouslySetInnerHTML={{ __html: nativeDirectoryHistoryScript }}
         />
         <script dangerouslySetInnerHTML={{ __html: initialThemeScript }} />
       </head>
@@ -31,7 +31,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
         <aside className="app-preferences" aria-label="Display preferences">
           <ThemePreferenceControl />
         </aside>
-        <ContactHistory />
+        <DirectoryHistory />
         {children}
       </body>
     </html>

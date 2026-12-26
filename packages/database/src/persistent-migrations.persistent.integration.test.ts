@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(16);
+      expect(journal.rowCount).toBe(17);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -264,6 +264,38 @@ describe("persistent migration workflow", () => {
          VALUES ($1, $2, $3, 'partner', 'active', '[]'::jsonb)`,
         ["019a27f0-67b7-7000-8000-000000000007", weddingId, userId],
       );
+      const groupId = randomUUID();
+      await runtime.query(
+        `INSERT INTO guest_groups (id,wedding_id,creator_actor_id,request_id,request_fingerprint,name,adults,children,confirmed)
+         VALUES ($1,$2,$3,$4,$5,'Family',2,1,false)`,
+        [groupId, weddingId, userId, randomUUID(), "a".repeat(64)],
+      );
+      await runtime.query(
+        "UPDATE guest_groups SET name='Updated', adults=1,children=0,confirmed=true,version=2 WHERE id=$1",
+        [groupId],
+      );
+      await runtime.query(
+        `INSERT INTO guest_activity (id,wedding_id,group_id,version,actor_id,occurred_at,previous,current)
+         VALUES ($1,$2,$3,2,$4,now(),'{"confirmed":false}','{"confirmed":true}')`,
+        [randomUUID(), weddingId, groupId, userId],
+      );
+      await expect(
+        runtime.query("UPDATE guest_groups SET children=-1 WHERE id=$1", [
+          groupId,
+        ]),
+      ).rejects.toMatchObject({ code: "23514" });
+      for (const sql of [
+        "UPDATE guest_groups SET creator_actor_id=creator_actor_id WHERE id=$1",
+        "UPDATE guest_groups SET wedding_id=wedding_id WHERE id=$1",
+        "UPDATE guest_groups SET request_id=request_id WHERE id=$1",
+        "UPDATE guest_groups SET request_fingerprint='changed' WHERE id=$1",
+        "DELETE FROM guest_groups WHERE id=$1",
+        "UPDATE guest_activity SET current='{}' WHERE group_id=$1",
+        "DELETE FROM guest_activity WHERE group_id=$1",
+      ])
+        await expect(runtime.query(sql, [groupId])).rejects.toMatchObject({
+          code: "42501",
+        });
       const contactId = "019a27f0-67b7-7000-8000-000000000050";
       await runtime.query(
         `INSERT INTO wedding_contacts (id,wedding_id,creator_actor_id,request_id,request_fingerprint,name,types,methods,visibility)

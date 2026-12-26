@@ -2,18 +2,18 @@
 
 import { useLayoutEffect } from "react";
 import {
-  contactRoutePattern,
+  directoryRoutePattern,
   isShellGuardTraversal,
 } from "../lib/workspace-history";
-const contactPath = new RegExp(contactRoutePattern);
+const directoryPath = new RegExp(directoryRoutePattern);
 
 /** Browser history can restore a Next route without running its authorization. */
-export function ContactHistory() {
+export function DirectoryHistory() {
   useLayoutEffect(() => {
     const onPopState = (event: PopStateEvent) => {
       const target = window.location.pathname;
       // The shell uses same-path history entries to protect an unsaved form.
-      if (!contactPath.test(target) || isShellGuardTraversal()) return;
+      if (!directoryPath.test(target) || isShellGuardTraversal()) return;
       // Capture before the router restores its previous RSC tree. A new
       // document checks the current session, area and record on the server.
       event.stopImmediatePropagation();
