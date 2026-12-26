@@ -479,3 +479,100 @@ test("guest totals, confirmation, conflict recovery and current access from the 
     },
   );
 });
+
+test("a lost PATCH response requires review before saving a reversed confirmation", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { contexts, weddingId, close } = await weddingBrowser(
+        browser,
+        config.connectionString,
+        client,
+        schemaName,
+      );
+      try {
+        const [owner, partner] = contexts;
+        const path = `/weddings/${weddingId}/guests`;
+        const api = "/api/v1" + path;
+        const initial = {
+          name: "Synthetic household",
+          adults: 2,
+          children: 1,
+          confirmed: false,
+        };
+        const created = await partner.request.post(api, {
+          headers: { origin: base },
+          data: { ...initial, requestId: randomUUID() },
+        });
+        expect(created.status()).toBe(201);
+        const url = api + "/" + (await created.json()).data.id;
+        const saved = async () =>
+          (await (await partner.request.get(url)).json()).data;
+        const page = await owner.newPage();
+        await page.goto(path);
+        await page
+          .getByRole("button", { name: /Edit group.*Synthetic/ })
+          .click();
+        const confirmed = page.getByRole("checkbox", { name: /whole group/ });
+        const adults = page.getByRole("textbox", { name: "Adults" });
+        const save = page.getByRole("button", { name: "Save group" });
+        await confirmed.check();
+        await page.route(
+          url,
+          async (route) => {
+            expect(route.request().method()).toBe("PATCH");
+            const response = await route.fetch();
+            expect(response.status()).toBe(200);
+            await owner.setOffline(true);
+            await route.abort();
+          },
+          { times: 1 },
+        );
+        try {
+          await save.click();
+          await expect(page.getByRole("alert")).toContainText("Offline");
+          await confirmed.uncheck();
+          await adults.fill("3");
+        } finally {
+          await owner.setOffline(false);
+        }
+        await expect(page.getByRole("alert")).toContainText(
+          "Adults 2 · Children 1 · Confirmed",
+        );
+        await expect(confirmed).not.toBeChecked();
+        await expect(adults).toHaveValue("3");
+        expect(await saved()).toMatchObject({
+          ...initial,
+          confirmed: true,
+          version: 2,
+        });
+        await save.click();
+        await expect(page.getByText("Group saved.")).toBeVisible();
+        expect(await saved()).toMatchObject({
+          ...initial,
+          adults: 3,
+          version: 3,
+        });
+        const totals = page.locator(".guest-totals");
+        await expect(totals).toContainText(
+          /Confirmed\s*0\s*Adults 0 · Children 0/,
+        );
+        await expect(totals).toContainText(
+          /Unconfirmed\s*4\s*Adults 3 · Children 1/,
+        );
+      } finally {
+        await close();
+      }
+    },
+  );
+});

@@ -35,11 +35,13 @@ function reconcile(
   original: GuestGroup,
   current: GuestGroup,
   draft: GuestFields,
+  retryEdits: ReadonlySet<keyof GuestFields> | null,
 ) {
   let conflict = false;
   const merged = { ...draft };
   function reconcileField<K extends keyof GuestFields>(field: K) {
-    if (draft[field] === original[field]) merged[field] = current[field];
+    if (draft[field] === original[field] && !retryEdits?.has(field))
+      merged[field] = current[field];
     else if (
       current[field] !== original[field] &&
       current[field] !== draft[field]
@@ -79,6 +81,9 @@ export function GuestEditor({
     "saveError" | "offline" | "conflict" | "duplicate" | null
   >(null);
   const lock = useRef(false);
+  // A PATCH may have committed even if the response was lost. Remember
+  // subsequent edits, including deliberate reversals to the original values.
+  const retryEdits = useRef<Set<keyof GuestFields> | null>(null);
   const directoryStale = useRef(false);
   const saveRef = useRef<(navigate: boolean) => Promise<GuardSaveResult>>(
     async () => false,
@@ -116,14 +121,18 @@ export function GuestEditor({
   useEffect(() => {
     if (!pending && (failure || discard)) notice.current?.focus();
   }, [pending, failure, discard]);
-  function change(patch: Partial<typeof draft>) {
-    setDraft({ ...draft, ...patch });
+  function change<K extends keyof typeof draft>(
+    key: K,
+    value: (typeof draft)[K],
+  ) {
+    retryEdits.current?.add(key);
+    setDraft({ ...draft, [key]: value });
     setDirty(true);
     guard?.setDirty(true);
     setDiscard(false);
     // An edit to a pending offline draft must not cancel the promised retry.
     if (failure === "saveError") setFailure(null);
-    setInvalid(invalid.filter((key) => !(key in patch)));
+    setInvalid(invalid.filter((field) => field !== key));
   }
   function close() {
     if (lock.current) return;
@@ -195,7 +204,12 @@ export function GuestEditor({
           const current = guestGroupResponseSchema.parse(
             await latest.json(),
           ).data;
-          const { merged, conflict } = reconcile(original, current, values);
+          const { merged, conflict } = reconcile(
+            original,
+            current,
+            values,
+            retryEdits.current,
+          );
           setSource(current);
           setDraft(draftFor(merged));
           if (conflict || attempt > 0) {
@@ -213,6 +227,7 @@ export function GuestEditor({
       }
       return false;
     } catch {
+      if (source) retryEdits.current ??= new Set();
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
     } finally {
@@ -284,7 +299,7 @@ export function GuestEditor({
                   disabled={pending}
                   inputMode={key === "name" ? "text" : "numeric"}
                   value={draft[key]}
-                  onChange={(event) => change({ [key]: event.target.value })}
+                  onChange={(event) => change(key, event.target.value)}
                 />
               </FormField>
             ))}
@@ -293,9 +308,7 @@ export function GuestEditor({
                 type="checkbox"
                 disabled={pending}
                 checked={draft.confirmed}
-                onChange={(event) =>
-                  change({ confirmed: event.target.checked })
-                }
+                onChange={(event) => change("confirmed", event.target.checked)}
               />
               {l.confirm}
             </label>
@@ -317,6 +330,7 @@ export function GuestEditor({
                     <button
                       type="button"
                       onClick={() => {
+                        retryEdits.current = null;
                         setDraft(draftFor(source));
                         setInvalid([]);
                         setFailure(null);
