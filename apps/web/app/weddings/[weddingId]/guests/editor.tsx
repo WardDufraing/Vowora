@@ -19,7 +19,7 @@ import { weddingMessages } from "../../../../lib/wedding-messages";
 const inputs = ["name", "adults", "children"] as const;
 const fields = [...inputs, "confirmed"] as const;
 type Field = (typeof inputs)[number];
-type InterruptedSave = {
+type SaveCycle = {
   // Only these fields could have changed in a lost PATCH at this version.
   submitted: Set<keyof GuestFields>;
   // Preserve all pending edits, even if an intermediate read matches them.
@@ -42,12 +42,12 @@ function reconcile(
   original: GuestGroup,
   current: GuestGroup,
   draft: GuestFields,
-  interrupted: InterruptedSave | null,
+  cycle: SaveCycle,
 ) {
   let conflict = false;
   const merged = { ...draft };
   function reconcileField<K extends keyof GuestFields>(field: K) {
-    if (draft[field] === original[field] && !interrupted?.pending.has(field)) {
+    if (!cycle.pending.has(field)) {
       merged[field] = current[field];
       return;
     }
@@ -55,8 +55,7 @@ function reconcile(
     // Two writes can hide a reversal. Our PATCH may have committed and
     // another member may have restored the field to its opening value.
     const possibleReversal =
-      current.version > original.version + 1 &&
-      interrupted?.submitted.has(field);
+      current.version > original.version + 1 && cycle.submitted.has(field);
     if (current[field] !== original[field] || possibleReversal) conflict = true;
   }
   for (const key of fields) reconcileField(key);
@@ -92,7 +91,7 @@ export function GuestEditor({
     "saveError" | "offline" | "conflict" | "duplicate" | null
   >(null);
   const lock = useRef(false);
-  const interrupted = useRef<InterruptedSave | null>(null);
+  const saveCycle = useRef<SaveCycle | null>(null);
   const directoryStale = useRef(false);
   const saveRef = useRef<(navigate: boolean) => Promise<GuardSaveResult>>(
     async () => false,
@@ -134,7 +133,7 @@ export function GuestEditor({
     key: K,
     value: (typeof draft)[K],
   ) {
-    interrupted.current?.pending.add(key);
+    saveCycle.current?.pending.add(key);
     setDraft({ ...draft, [key]: value });
     setDirty(true);
     guard?.setDirty(true);
@@ -189,6 +188,16 @@ export function GuestEditor({
     };
     let original = source,
       values = parsed.data;
+    // Capture the user's changes before the first conflict read can replace
+    // the source. A matching intermediate version does not resolve an edit.
+    const cycle = (saveCycle.current ??= {
+      pending: new Set(),
+      submitted: new Set(),
+    });
+    if (original) {
+      for (const key of fields)
+        if (values[key] !== original[key]) cycle.pending.add(key);
+    }
     let writing = false;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -220,10 +229,10 @@ export function GuestEditor({
             original,
             current,
             values,
-            interrupted.current,
+            cycle,
           );
           // Any next PATCH targets the newly loaded version.
-          interrupted.current?.submitted.clear();
+          cycle.submitted.clear();
           setSource(current);
           setDraft(draftFor(merged));
           if (conflict || attempt > 0) {
@@ -242,18 +251,9 @@ export function GuestEditor({
       return false;
     } catch {
       directoryStale.current = true;
-      if (original) {
-        const retry = (interrupted.current ??= {
-          submitted: new Set(),
-          pending: new Set(),
-        });
-        if (writing) {
-          for (const key of fields) {
-            if (values[key] === original[key]) continue;
-            retry.submitted.add(key);
-            retry.pending.add(key);
-          }
-        }
+      if (original && writing) {
+        for (const key of fields)
+          if (values[key] !== original[key]) cycle.submitted.add(key);
       }
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
@@ -357,7 +357,7 @@ export function GuestEditor({
                     <button
                       type="button"
                       onClick={() => {
-                        interrupted.current = null;
+                        saveCycle.current = null;
                         setDraft(draftFor(source));
                         setInvalid([]);
                         setFailure(null);

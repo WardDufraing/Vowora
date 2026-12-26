@@ -548,7 +548,7 @@ async function loseResponse(page: Page, url: string, method: "PATCH" | "POST") {
   await expect(page.getByRole("alert")).toContainText("Offline");
 }
 
-async function interruptConfirmation({ page, partner, path, api }: Directory) {
+async function draftConfirmation({ page, partner, path, api }: Directory) {
   const created = await partner.request.post(api, {
     headers: { origin: base },
     data: { ...initial, requestId: randomUUID() },
@@ -562,7 +562,12 @@ async function interruptConfirmation({ page, partner, path, api }: Directory) {
   await page.getByRole("button", { name: /Edit group.*Synthetic/ }).click();
   const confirmed = page.getByRole("checkbox", { name: /whole group/ });
   await confirmed.check();
-  await loseResponse(page, url, "PATCH");
+  return { url, saved, confirmed };
+}
+
+async function interruptConfirmation(directory: Directory) {
+  const { url, saved, confirmed } = await draftConfirmation(directory);
+  await loseResponse(directory.page, url, "PATCH");
   expect(await saved()).toMatchObject({
     ...initial,
     confirmed: true,
@@ -630,6 +635,76 @@ test("reconnecting after a lost response protects a partner's reversal", async (
       confirmed: true,
       version: 4,
     });
+  });
+});
+
+test("a lost automatic retry keeps confirmation pending across a matching read", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { url, saved, confirmed } = await draftConfirmation(directory);
+    const adults = page.getByRole("textbox", { name: "Adults" });
+    const children = page.getByRole("textbox", { name: "Children" });
+    const save = page.getByRole("button", { name: "Save group" });
+    await adults.fill("3");
+    const update = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, confirmed: true, expectedVersion: 1 },
+    });
+    expect(update.status()).toBe(200);
+    // Let the first PATCH and its conflict read finish. Only lose the
+    // response to the automatic retry against the partner's version.
+    await page.route(
+      url,
+      async (route) => {
+        const request = route.request();
+        if (
+          request.method() !== "PATCH" ||
+          request.postDataJSON().expectedVersion !== 2
+        )
+          return route.continue();
+        const response = await route.fetch();
+        expect(response.status()).toBe(200);
+        await page.context().setOffline(true);
+        await route.abort();
+      },
+      { times: 3 },
+    );
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Offline");
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      confirmed: true,
+      version: 3,
+    });
+    const reversal = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, adults: 3, expectedVersion: 3 },
+    });
+    expect(reversal.status()).toBe(200);
+    await children.fill("2");
+    await page.context().setOffline(false);
+    await expect(page.getByRole("alert")).toContainText(
+      "Adults 3 · Children 1 · Unconfirmed",
+    );
+    await expect(confirmed).toBeChecked();
+    await expect(adults).toHaveValue("3");
+    await expect(children).toHaveValue("2");
+    expect(await saved()).toMatchObject({ ...initial, adults: 3, version: 4 });
+    await save.click();
+    await expect(page.getByText("Group saved.")).toBeVisible();
+    expect(await saved()).toMatchObject({
+      ...initial,
+      adults: 3,
+      children: 2,
+      confirmed: true,
+      version: 5,
+    });
+    await expect(page.locator(".guest-totals")).toContainText(
+      /Confirmed\s*5\s*Adults 3 · Children 2/,
+    );
   });
 });
 
