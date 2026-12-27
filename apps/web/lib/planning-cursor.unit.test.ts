@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   decodePlanningCursor,
+  guestCursors,
   decodeTimelineCursor,
   encodeTimelineCursor,
   encodePlanningCursor,
@@ -89,4 +90,24 @@ it("binds timeline sort position and permission version to the query signature",
   expect(() =>
     decodeTimelineCursor(secret, "query-hash", token + ".extra"),
   ).toThrow();
+});
+
+it("binds a versioned guest anchor to the actor, wedding and requested page size", () => {
+  const page = { id: afterId, version: 3, scope: "planner:1:12:2" };
+  const codec = guestCursors(secret, actorId, weddingId, 25);
+  const token = codec.encode(page);
+  expect(codec.decode(token)).toEqual(page);
+  for (const candidate of [
+    token + ".extra",
+    token.slice(0, -1),
+    token + "!",
+    token.split(".")[0] + ".",
+  ])
+    expect(() => codec.decode(candidate)).toThrow(PlanningCursorError);
+  for (const other of [
+    guestCursors(secret, "other", weddingId, 25),
+    guestCursors(secret, actorId, afterId, 25),
+    guestCursors(secret, actorId, weddingId, 26),
+  ])
+    expect(() => other.decode(token)).toThrow(PlanningCursorError);
 });

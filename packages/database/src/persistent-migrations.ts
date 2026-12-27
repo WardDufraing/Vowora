@@ -56,6 +56,13 @@ const planningInteractionTables = [
   "planning_task_collaborators",
   "planning_task_dependencies",
 ] as const;
+const guestMutableColumns = [
+  "name",
+  "adults",
+  "children",
+  "confirmed",
+  "version",
+];
 const contactMutableColumns = [
   "name",
   "role",
@@ -71,6 +78,8 @@ const contactMutableColumns = [
 ] as const;
 const allApplicationTables = [
   "schema_metadata",
+  "guest_groups",
+  "guest_activity",
   "wedding_contacts",
   "contact_appointments",
   "wedding_vendors",
@@ -170,6 +179,8 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT", "DELETE"]);
+  if (tableName === "guest_groups" || tableName === "guest_activity")
+    return new Set(["SELECT", "INSERT"]);
   if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
   if ((planningTables as readonly string[]).includes(tableName)) {
     return new Set([
@@ -330,6 +341,13 @@ function expectedColumnPrivileges(
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT"]);
+  if (tableName === "guest_activity") return new Set(["SELECT", "INSERT"]);
+  if (tableName === "guest_groups")
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(guestMutableColumns.includes(columnName) ? ["UPDATE"] : []),
+    ]);
   if (tableName === "wedding_contacts")
     return new Set([
       "SELECT",
@@ -644,6 +662,12 @@ async function reconcileRuntimeGrants(
     );
     await client.query(
       `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "guest_groups", "guest_activity" TO ${role}`,
+    );
+    await client.query(
+      `GRANT UPDATE (${guestMutableColumns.map(quoteIdentifier).join(", ")}) ON TABLE "guest_groups" TO ${role}`,
     );
     await client.query(
       `GRANT SELECT, INSERT ON TABLE "wedding_contacts" TO ${role}`,
@@ -1167,7 +1191,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 35) {
+  if (allApplicationTables.length !== 37) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

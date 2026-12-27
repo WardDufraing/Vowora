@@ -1,14 +1,15 @@
-export const contactRoutePattern = "^/weddings/[^/]+/contacts(?:/|$)";
+export const directoryRoutePattern =
+  "^/weddings/[^/]+/(?:contacts|guests)(?:/|$)";
 
 // Install before any protected server-rendered HTML can enter the browser's
 // document cache, including navigation before React finishes hydrating.
-export const nativeContactHistoryScript = `(() => {
-  const isContact = () => new RegExp(${JSON.stringify(contactRoutePattern)}).test(location.pathname);
+export const nativeDirectoryHistoryScript = `(() => {
+  const isDirectory = () => new RegExp(${JSON.stringify(directoryRoutePattern)}).test(location.pathname);
   addEventListener("pagehide", event => {
-    if (event.persisted && isContact()) document.documentElement.hidden = true;
+    if (event.persisted && isDirectory()) document.documentElement.hidden = true;
   });
   addEventListener("pageshow", event => {
-    if (event.persisted && isContact()) {
+    if (event.persisted && isDirectory()) {
       document.documentElement.hidden = true;
       location.reload();
     }
@@ -16,7 +17,7 @@ export const nativeContactHistoryScript = `(() => {
 })();`;
 
 // The shell owns synthetic same-URL history entries used to protect dirty
-// forms. The contact history handler must leave those entries to the shell.
+// forms. The directory history handler must leave those entries to the shell.
 let managesTraversal: (() => boolean) | undefined;
 
 export function registerShellHistoryGuard(check: () => boolean) {

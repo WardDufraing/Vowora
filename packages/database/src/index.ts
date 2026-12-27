@@ -172,3 +172,11 @@ export {
   readVendorContacts,
   changeVendorContact,
 } from "./vendor-contacts.js";
+export {
+  GuestGroupError,
+  GuestAuthorizationState,
+  readGuestGroup,
+  listGuestGroups,
+  createGuestGroup,
+  updateGuestGroup,
+} from "./guests.js";

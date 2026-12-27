@@ -1,0 +1,426 @@
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { guestMessages } from "../../../../lib/guest-messages";
+import { GuestEditor } from "./editor";
+import { Guests } from "./guests";
+
+vi.mock("../../../../components/app-shell", () => ({
+  useWorkspaceNavigationGuard: () => null,
+}));
+afterEach(() => vi.unstubAllGlobals());
+const weddingId = "019a1f5e-70a0-7000-8000-000000000002";
+const group = {
+  id: "019a1f5e-70a0-7000-8000-000000000003",
+  name: "Synthetic",
+  adults: 1,
+  children: 2,
+  confirmed: true,
+  version: 1,
+};
+const meta = { correlationId: weddingId };
+const zero = { adults: 0, children: 0, total: 0 };
+const data = {
+  items: [],
+  editable: false,
+  totals: { confirmed: zero, unconfirmed: zero, listed: zero },
+  nextCursor: null,
+};
+const props = { api: "/guests", tag: "scope", restoreFocus: vi.fn() };
+it("distinguishes loading, recovery and an empty view without creation access", async () => {
+  let end!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          end = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ data, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading guests");
+  end(new Response(null, { status: 503 }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load guests",
+  );
+  fireEvent.click(screen.getByText("Try again"));
+  await screen.findByText("No guest groups yet");
+  expect(screen.queryByText("Add group")).not.toBeInTheDocument();
+});
+it.each(["en", "nl", "de", "fr"] as const)(
+  "preserves the draft with localized validation in %s",
+  (locale) => {
+    const l = guestMessages[locale];
+    render(
+      <GuestEditor
+        {...props}
+        locale={locale}
+        group={group}
+        onClose={vi.fn()}
+      />,
+    );
+    const children = screen.getByRole("textbox", { name: l.children });
+    fireEvent.change(children, { target: { value: "-1" } });
+    fireEvent.click(screen.getByText(l.save));
+    expect(children).toHaveFocus();
+    expect(children).toHaveAttribute("aria-invalid", "true");
+    expect(children).toHaveAccessibleDescription(l.invalidCount);
+    expect(screen.getByRole("textbox", { name: l.name })).toHaveValue(
+      group.name,
+    );
+  },
+);
+it("replays one pending creation with the same request ID only after reconnection", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(Response.json({ data: group, meta }));
+  const onClose = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { ...navigator, onLine: false });
+  render(
+    <GuestEditor {...props} group={undefined} onClose={onClose} locale="en" />,
+  );
+  for (const [name, value] of [
+    ["Group name", group.name],
+    ["Adults", "1"],
+    ["Children", "2"],
+  ])
+    fireEvent.change(screen.getByRole("textbox", { name }), {
+      target: { value },
+    });
+  fireEvent.click(screen.getByRole("checkbox"));
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(/Offline/);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent(window, new Event("online"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(fetch.mock.calls[0][1].body).toBe(fetch.mock.calls[1][1].body);
+});
+it("retries a disjoint update with the current version and preserves a concurrent rename", async () => {
+  const current = { ...group, name: "Renamed", version: 2 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...current, adults: 4, version: 3 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Adults" }), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+    name: "Renamed",
+    adults: 4,
+    children: 2,
+    confirmed: true,
+    expectedVersion: 2,
+  });
+});
+
+it("consumes a reconnect attempt even if the draft needs correction, then waits for Save", async () => {
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...group, children: 4, version: 2 }, meta }),
+    );
+  const onClose = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { ...navigator, onLine: false });
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const children = screen.getByRole("textbox", { name: "Children" });
+  fireEvent.change(children, { target: { value: "3" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(/Offline/);
+  fireEvent.change(children, { target: { value: "" } });
+  vi.stubGlobal("navigator", { ...navigator, onLine: true });
+  fireEvent(window, new Event("online"));
+  expect(children).toHaveFocus();
+  expect(children).toHaveAttribute("aria-invalid", "true");
+  expect(screen.queryByText(/Offline/)).not.toBeInTheDocument();
+  fireEvent.change(children, { target: { value: "4" } });
+  fireEvent(window, new Event("offline"));
+  fireEvent(window, new Event("online"));
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(onClose).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(JSON.parse(fetch.mock.calls[1][1].body).children).toBe(4);
+});
+
+it("retains explicit reversals through consecutive network failures until Use saved values", async () => {
+  const committed = {
+    ...group,
+    name: "Changed",
+    adults: 5,
+    children: 0,
+    confirmed: false,
+    version: 2,
+  };
+  const newer = { ...committed, name: "Renamed", confirmed: true, version: 3 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: committed, meta }))
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: newer, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...newer, children: 4, version: 4 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const name = screen.getByRole("textbox", { name: "Group name" });
+  const adults = screen.getByRole("textbox", { name: "Adults" });
+  const children = screen.getByRole("textbox", { name: "Children" });
+  const checkbox = screen.getByRole("checkbox");
+  const save = screen.getByText("Save group");
+  for (const values of [committed, group]) {
+    fireEvent.change(name, { target: { value: values.name } });
+    fireEvent.change(adults, { target: { value: String(values.adults) } });
+    fireEvent.change(children, { target: { value: String(values.children) } });
+    fireEvent.click(checkbox);
+    fireEvent.click(save);
+    await screen.findByText(guestMessages.en.saveError);
+  }
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.conflict);
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(name).toHaveValue(group.name);
+  expect(adults).toHaveValue("1");
+  expect(children).toHaveValue("2");
+  expect(checkbox).toBeChecked();
+
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(name).toHaveValue(committed.name);
+  expect(checkbox).not.toBeChecked();
+  fireEvent.change(children, { target: { value: "4" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[6][1].body)).toEqual({
+    name: "Renamed",
+    adults: 5,
+    children: 4,
+    confirmed: true,
+    expectedVersion: 3,
+  });
+});
+
+it("still merges untouched fields after editing an interrupted save", async () => {
+  const current = { ...group, name: "Renamed", confirmed: false, version: 2 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...current, adults: 3, version: 3 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const adults = screen.getByRole("textbox", { name: "Adults" });
+  fireEvent.change(adults, { target: { value: "2" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.change(adults, { target: { value: "3" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
+    name: "Renamed",
+    adults: 3,
+    children: 2,
+    confirmed: false,
+    expectedVersion: 2,
+  });
+});
+
+it("reviews a possible reversal when an automatic merge loses its response", async () => {
+  const renamed = { ...group, name: "Renamed", version: 2 };
+  const reversed = { ...renamed, children: 1, version: 4 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: renamed, meta }))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: reversed, meta }));
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const adults = screen.getByRole("textbox", { name: "Adults" });
+  fireEvent.change(adults, { target: { value: "5" } });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.saveError);
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+    name: "Renamed",
+    expectedVersion: 2,
+    adults: 5,
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.conflict);
+  expect(fetch).toHaveBeenCalledTimes(5);
+  expect(onClose).not.toHaveBeenCalled();
+  expect(adults).toHaveValue("5");
+  expect(screen.getByRole("textbox", { name: "Children" })).toHaveValue("1");
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(adults).toHaveValue("1");
+});
+
+it("does not mistake fields first edited after a failed save for reversed changes", async () => {
+  const current = { ...group, adults: 3, name: "Renamed", version: 3 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...current, children: 4, version: 4 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  fireEvent.change(screen.getByRole("textbox", { name: "Adults" }), {
+    target: { value: "3" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.change(screen.getByRole("textbox", { name: "Children" }), {
+    target: { value: "4" },
+  });
+  fireEvent.click(screen.getByText("Save group"));
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toMatchObject({
+    name: "Renamed",
+    adults: 3,
+    children: 4,
+    expectedVersion: 3,
+  });
+});
+
+it("retains a pending field when the server briefly matches it between two lost responses", async () => {
+  const committed = { ...group, confirmed: false, version: 2 };
+  const reversed = { ...group, version: 3 };
+  const fetch = vi
+    .fn()
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: committed, meta }))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: reversed, meta }));
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const confirmed = screen.getByRole("checkbox");
+  fireEvent.click(confirmed);
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.conflict);
+  expect(confirmed).not.toBeChecked();
+  expect(fetch).toHaveBeenCalledTimes(6);
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it.each(["conflict", "lost response"])(
+  "preserves a matching name through an automatic retry followed by %s",
+  async (outcome) => {
+    const matched = { ...group, name: "Agreed", version: 2 };
+    const reversed = { ...group, children: 1, version: 3 };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ data: matched, meta }));
+    if (outcome === "lost response")
+      fetch.mockRejectedValueOnce(new TypeError());
+    fetch
+      .mockResolvedValueOnce(new Response(null, { status: 409 }))
+      .mockResolvedValueOnce(Response.json({ data: reversed, meta }));
+    vi.stubGlobal("fetch", fetch);
+    const onClose = vi.fn();
+    render(
+      <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+    );
+    const name = screen.getByRole("textbox", { name: "Group name" });
+    const adults = screen.getByRole("textbox", { name: "Adults" });
+    const save = screen.getByText("Save group");
+    fireEvent.change(name, { target: { value: "Agreed" } });
+    fireEvent.change(adults, { target: { value: "4" } });
+    fireEvent.click(save);
+    if (outcome === "lost response") {
+      await screen.findByText(guestMessages.en.saveError);
+      fireEvent.click(save);
+    }
+    await screen.findByText(guestMessages.en.conflict);
+    expect(name).toHaveValue("Agreed");
+    expect(adults).toHaveValue("4");
+    expect(screen.getByRole("textbox", { name: "Children" })).toHaveValue("1");
+    expect(onClose).not.toHaveBeenCalled();
+  },
+);
+
+it("does not count a name already matched before the lost PATCH as changed by that PATCH", async () => {
+  const matched = { ...group, name: "Agreed", version: 2 };
+  const newer = { ...matched, adults: 4, children: 1, version: 4 };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: matched, meta }))
+    .mockRejectedValueOnce(new TypeError())
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: newer, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...newer, name: "Updated", version: 5 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor {...props} group={group} onClose={onClose} locale="en" />,
+  );
+  const name = screen.getByRole("textbox", { name: "Group name" });
+  const save = screen.getByText("Save group");
+  fireEvent.change(name, { target: { value: "Agreed" } });
+  fireEvent.change(screen.getByRole("textbox", { name: "Adults" }), {
+    target: { value: "4" },
+  });
+  fireEvent.click(save);
+  await screen.findByText(guestMessages.en.saveError);
+  fireEvent.change(name, { target: { value: "Updated" } });
+  fireEvent.click(save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[5][1].body)).toMatchObject({
+    name: "Updated",
+    adults: 4,
+    children: 1,
+    expectedVersion: 4,
+  });
+});
