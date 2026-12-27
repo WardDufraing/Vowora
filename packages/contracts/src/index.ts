@@ -5,6 +5,7 @@ import {
   updateGuestGroupSchema,
 } from "./guests.js";
 export * from "./guests.js";
+export * from "./guest-labels.js";
 import { z } from "zod";
 import {
   archiveContactSchema,

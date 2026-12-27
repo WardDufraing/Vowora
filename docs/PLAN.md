@@ -53,8 +53,8 @@
 | 09-a | Contact records and visibility | 08-c | In review | [Brief](steps/09-a.md) |
 | 09-b | Emergency and linked contacts | 09-a (merged PR #96) | In review | [Brief](steps/09-b.md) |
 | 09-c | Contact screens and permission tests | 09-b (merged PR #97) | Done | [Brief / PR #98](steps/09-c.md) |
-| 10-a | Guest groups and confirmation | 09-c (merged PR #98) | In review | [Brief / PR #101](steps/10-a.md) |
-| 10-b | Event-part attendance and labels | 10-a | Not started | [Brief](steps/10-b.md) |
+| 10-a | Guest groups and confirmation | 09-c (merged PR #98) | Done | [Brief / PR #101](steps/10-a.md) |
+| 10-b | Event-part attendance and labels | 10-a (merged PR #101) | In progress | [Brief](steps/10-b.md) |
 | 10-c | Guest list UX and filters | 10-b | Not started | [Brief](steps/10-c.md) |
 | 11-a | Decision records and lifecycle | 10-c | Not started | [Brief](steps/11-a.md) |
 | 11-b | Decision board and dashboard selectors | 11-a | Not started | [Brief](steps/11-b.md) |
@@ -98,6 +98,8 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-12-27 — [10-a PR #101](https://github.com/WardDufraing/Vowora/pull/101) merged into main at [d54a701](https://github.com/WardDufraing/Vowora/commit/d54a701bce9ae088d948145b7b4784ef3c37818a). The [10-b implementation](steps/10-b.md) starts at that merge.
 
 - 2026-12-22 — [10-a PR #101](https://github.com/WardDufraing/Vowora/pull/101) adds wedding guest groups, manual confirmation and reconciled headcounts. See the [implementation and verification handoff](steps/10-a.md) for additive migration 0016, local checks and the three findings from `review_10a` addressed in `09213e3` and two retry findings from `rereview_10a` addressed in `8090172`. The PR records the corrected-head review and CI status. 10-b waits for merge.
 

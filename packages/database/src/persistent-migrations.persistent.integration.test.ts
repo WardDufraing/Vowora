@@ -264,6 +264,20 @@ describe("persistent migration workflow", () => {
          VALUES ($1, $2, $3, 'partner', 'active', '[]'::jsonb)`,
         ["019a27f0-67b7-7000-8000-000000000007", weddingId, userId],
       );
+      await runtime.query(
+        "INSERT INTO guest_catalogs VALUES ($1,1,'[]',false)",
+        [weddingId],
+      );
+      await runtime.query(
+        "UPDATE guest_catalogs SET version=2,labels='[]',planner_management=true WHERE wedding_id=$1",
+        [weddingId],
+      );
+      await expect(
+        runtime.query(
+          "UPDATE guest_catalogs SET version=0 WHERE wedding_id=$1",
+          [weddingId],
+        ),
+      ).rejects.toMatchObject({ code: "23514" });
       const groupId = randomUUID();
       await runtime.query(
         `INSERT INTO guest_groups (id,wedding_id,creator_actor_id,request_id,request_fingerprint,name,adults,children,confirmed)
@@ -271,7 +285,7 @@ describe("persistent migration workflow", () => {
         [groupId, weddingId, userId, randomUUID(), "a".repeat(64)],
       );
       await runtime.query(
-        "UPDATE guest_groups SET name='Updated', adults=1,children=0,confirmed=true,version=2 WHERE id=$1",
+        "UPDATE guest_groups SET details='{}',name='Updated', adults=1,children=0,confirmed=true,version=2 WHERE id=$1",
         [groupId],
       );
       await runtime.query(
@@ -290,6 +304,8 @@ describe("persistent migration workflow", () => {
         "UPDATE guest_groups SET request_id=request_id WHERE id=$1",
         "UPDATE guest_groups SET request_fingerprint='changed' WHERE id=$1",
         "DELETE FROM guest_groups WHERE id=$1",
+        "DELETE FROM guest_catalogs WHERE wedding_id=$1",
+        "UPDATE guest_catalogs SET wedding_id=wedding_id WHERE wedding_id=$1",
         "UPDATE guest_activity SET current='{}' WHERE group_id=$1",
         "DELETE FROM guest_activity WHERE group_id=$1",
       ])

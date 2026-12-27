@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { guestDetailsSchema, guestCatalogSchema } from "./guest-labels.js";
 
 // Match PostgreSQL integer storage for each independent quantity. Their sum
 // (and the wedding-wide totals) may exceed the single-column range.
@@ -15,12 +16,15 @@ export const guestFieldsSchema = z.strictObject({
   confirmed: z.boolean(),
 });
 export const createGuestGroupSchema = guestFieldsSchema.extend({
+  details: guestDetailsSchema.optional(),
   requestId: z.uuid(),
 });
 export const updateGuestGroupSchema = guestFieldsSchema.extend({
+  details: guestDetailsSchema.optional(),
   expectedVersion: z.int32().positive(),
 });
 export const guestGroupSchema = guestFieldsSchema.extend({
+  details: guestDetailsSchema.optional(),
   id: z.uuidv7(),
   version: z.int32().positive(),
 });
@@ -37,6 +41,7 @@ const headcount = z.strictObject({
   total: z.int().nonnegative(),
 });
 export const guestCollectionSchema = z.strictObject({
+  catalog: guestCatalogSchema,
   items: z.array(guestGroupSchema).max(100),
   nextCursor: z.string().nullable(),
   editable: z.boolean(),
