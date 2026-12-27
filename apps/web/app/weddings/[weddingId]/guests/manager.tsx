@@ -19,6 +19,8 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
+import { freshCatalog } from "./catalog";
+import { FormField } from "../../../../components/ui/shared-patterns";
 import { Badge, Choices, Summary, labelName } from "./labels";
 
 type Change = GuestLabelCommand["change"];
@@ -33,7 +35,7 @@ export function Manager({
   api,
   tag,
   locale,
-  catalog,
+  catalog: openingCatalog,
   close,
   restoreFocus,
 }: {
@@ -48,6 +50,9 @@ export function Manager({
     g = guestMessages[locale],
     m = weddingMessages(locale);
   const guard = useWorkspaceNavigationGuard();
+  const [catalog, setCatalog] = useState(openingCatalog);
+  const [review, setReview] = useState<GuestLabel | "deleted">();
+  const [invalidName, setInvalidName] = useState(false);
   const [draft, setDraft] = useState<Draft>();
   const [dirty, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
@@ -96,7 +101,8 @@ export function Manager({
   }, [offline]);
   useEffect(() => {
     if (error || discard) notice.current?.focus();
-    else title.current?.focus();
+    else if (document.activeElement?.id !== "guest-label-name")
+      title.current?.focus();
   }, [error, discard, draft?.action, removal?.label.id]);
   function cancel() {
     if (lock.current) return;
@@ -110,6 +116,7 @@ export function Manager({
     guard?.setDirty(true);
     setDirty(true);
     setDraft(value);
+    setInvalidName(false);
     setDiscard(false);
   }
   async function submit(
@@ -119,11 +126,18 @@ export function Manager({
     const feedback = { invalidFieldId: "label-feedback" };
     if (lock.current || !change) return false;
     setDiscard(false);
+    if (review) return feedback;
     const parsed = guestLabelCommandSchema.safeParse({
       expectedVersion: version,
       change,
     });
     if (!parsed.success) {
+      if (parsed.error.issues.some((i) => i.path[1] === "name")) {
+        setError(undefined);
+        setInvalidName(true);
+        document.getElementById("guest-label-name")?.focus();
+        return { invalidFieldId: "guest-label-name" };
+      }
       setError(l.failed);
       return feedback;
     }
@@ -132,6 +146,7 @@ export function Manager({
     setPending(true);
     setError(undefined);
     setOffline(undefined);
+    let refreshing = false;
     try {
       const response = await fetch(api + "/labels", {
         method: "POST",
@@ -147,7 +162,37 @@ export function Manager({
       }
       if (response.status === 409) {
         stale.current = true;
+        // Never retry a destructive confirmation against a newer preview.
+        setRemoval(undefined);
+        refreshing = true;
         const problem = await response.json();
+        const latest = await freshCatalog(api, tag);
+        if (!latest) {
+          close("denied");
+          return { invalidFieldId: "guest-denied" };
+        }
+        setCatalog(latest);
+        if (change.action === "rename" || change.action === "color") {
+          const previous = labels.find((v) => v.id === change.id)!;
+          const current = latest.labels.find((v) => v.id === change.id);
+          if (!current) setReview("deleted");
+          else if (
+            previous.name !== current.name ||
+            previous.color !== current.color ||
+            previous.hidden !== current.hidden
+          )
+            setReview(current);
+        } else if (change.action === "create") {
+          // A lost response can be a successful create. Make a potential
+          // duplicate visible before the user chooses to create another.
+          const match = latest.labels.find(
+            (v) =>
+              v.type === change.type &&
+              v.name === change.name.trim() &&
+              !labels.some((old) => old.id === v.id),
+          );
+          if (match) setReview(match);
+        }
         setError(
           problem.code === "GUEST_PART_ASSIGNED" ? l.assigned : l.changed,
         );
@@ -168,7 +213,7 @@ export function Manager({
       return true;
     } catch {
       stale.current = true;
-      if (!navigator.onLine) {
+      if (!refreshing && !navigator.onLine) {
         setError(g.offline);
         setOffline(change);
       } else setError(l.failed);
@@ -266,6 +311,10 @@ export function Manager({
       </li>
     );
   }
+  const target =
+    draft && draft.action !== "create"
+      ? labels.find((v) => v.id === draft.id)
+      : undefined;
   const needsParts =
     removal?.label.type === "attendance" && removal.data.groups.length > 0;
   return (
@@ -300,10 +349,9 @@ export function Manager({
               : draft
                 ? draft.action === "create"
                   ? l[draft.type]
-                  : labelName(
-                      labels.find((v) => v.id === draft.id)!,
-                      locale,
-                    )
+                  : target
+                    ? labelName(target, locale)
+                    : l.removed
                 : canManageParts
                   ? l.order
                   : l.details}
@@ -318,16 +366,19 @@ export function Manager({
                 }}
               >
                 {"name" in draft && (
-                  <label>
-                    {l.label}
+                  <FormField
+                    id="guest-label-name"
+                    label={l.label}
+                    required
+                    error={invalidName ? l.invalidName : undefined}
+                  >
                     <input
-                      required
                       maxLength={200}
                       autoComplete="off"
                       value={draft.name}
                       onChange={(e) => edit({ ...draft, name: e.target.value })}
                     />
-                  </label>
+                  </FormField>
                 )}
                 {draft.action !== "rename" && (
                   <label>
@@ -341,7 +392,30 @@ export function Manager({
                     />
                   </label>
                 )}
-                <button type="submit">{l.save}</button>
+                {review && review !== "deleted" && (
+                  <div>
+                    <p>
+                      {l.current} · <Badge label={review} locale={locale} />{" "}
+                      {review.color}
+                    </p>
+                    <p>
+                      {l.proposed} · {"name" in draft && draft.name}{" "}
+                      {"color" in draft && draft.color}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReview(undefined);
+                        setError(undefined);
+                      }}
+                    >
+                      {l.accept}
+                    </button>
+                  </div>
+                )}
+                <button type="submit" disabled={!!review}>
+                  {l.save}
+                </button>
               </form>
             ) : removal ? (
               <div>

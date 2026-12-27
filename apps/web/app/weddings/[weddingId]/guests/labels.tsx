@@ -7,6 +7,7 @@ import {
   type GuestDetails,
   type GuestPerson,
 } from "@vowora/contracts";
+import { assignedIds } from "./reconcile";
 import type { AppLocale } from "../../../../i18n/messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 
@@ -28,6 +29,7 @@ export function Badge({
       <span aria-hidden style={{ backgroundColor: label.color }} />
       <span className="sr-only">{labelMessages[locale][label.type]} · </span>
       {labelName(label, locale)}
+      {label.hidden && <small> ({labelMessages[locale].hidden})</small>}
     </span>
   );
 }
@@ -41,13 +43,28 @@ export function Summary({
   details,
   filter = [],
 }: LabelProps & { details?: GuestDetails; filter?: string[] }) {
-  if (!details) return null;
   const l = labelMessages[locale];
+  if (
+    !details ||
+    !(details.labels.length || details.dietary.length || details.people.length)
+  )
+    return null;
   const labels = catalog.labels;
-  const badges = (ids: string[]) =>
-    labels
-      .filter((v) => ids.includes(v.id))
-      .map((v) => <Badge key={v.id} label={v} locale={locale} />);
+  const missing = (id: string) => (
+    <span key={id}>
+      {l.unknown} · {id}
+    </span>
+  );
+  const badges = (ids: string[]) => (
+    <>
+      {labels
+        .filter((v) => ids.includes(v.id))
+        .map((v) => (
+          <Badge key={v.id} label={v} locale={locale} />
+        ))}
+      {ids.filter((id) => !labels.some((v) => v.id === id)).map(missing)}
+    </>
+  );
   return (
     <div className="guest-summary">
       {fullEvent(details, labels) && <strong>{l.full}</strong>}
@@ -55,11 +72,10 @@ export function Summary({
       {details.dietary.map((d) => {
         const label = labels.find((v) => v.id === d.id);
         return (
-          label && (
-            <span key={d.id}>
-              <Badge label={label} locale={locale} /> × {d.count}
-            </span>
-          )
+          <span key={d.id}>
+            {label ? <Badge label={label} locale={locale} /> : missing(d.id)} ×{" "}
+            {d.count}
+          </span>
         );
       })}
       {details.people.map((p) => {
@@ -160,6 +176,38 @@ function quantity(d: GuestDetails, id: string, count: number) {
   if (count !== 0) rows.push({ id, count });
   return rows;
 }
+export function detailErrors(
+  catalog: GuestCatalog | undefined,
+  details: GuestDetails | undefined,
+  before: GuestDetails | undefined,
+  total: number,
+  raw: Record<string, string>,
+  locale: AppLocale,
+) {
+  const errors: Record<string, string> = {};
+  const l = labelMessages[locale];
+  for (const label of catalog?.labels ?? []) {
+    if (label.type !== "dietary") continue;
+    const id = label.id;
+    const count = details?.dietary.find((d) => d.id === id)?.count ?? 0;
+    const min =
+      details?.people.filter((p) => p.labels.includes(id)).length ?? 0;
+    const limit = label.hidden
+      ? (before?.dietary.find((d) => d.id === id)?.count ?? 0)
+      : Infinity;
+    const max = Math.min(limit, Number.isFinite(total) ? total : 4294967294);
+    if (id in raw || count < min || count > max)
+      errors["dietary-" + id] =
+        min > max
+          ? l.invalid
+          : l.range.replace("{min}", String(min)).replace("{max}", String(max));
+  }
+  for (const p of details?.people ?? []) {
+    if (p.name !== null && !p.name.trim())
+      errors["person-" + p.id] = l.invalidName;
+  }
+  return errors;
+}
 export function DetailEditor({
   catalog,
   locale,
@@ -167,11 +215,17 @@ export function DetailEditor({
   before,
   change,
   pending,
+  raw,
+  setRaw,
+  errors,
 }: LabelProps & {
   details?: GuestDetails;
   before?: GuestDetails;
   change: (details: GuestDetails) => void;
   pending: boolean;
+  raw: Record<string, string>;
+  setRaw: (raw: Record<string, string>) => void;
+  errors: Record<string, string>;
 }) {
   const l = labelMessages[locale];
   const { people } = details;
@@ -212,6 +266,14 @@ export function DetailEditor({
   return (
     <details className="guest-details" id="guest-details">
       <summary>{l.details}</summary>
+      {assignedIds(details).some(
+        (id) => !labels.some((label) => label.id === id),
+      ) && (
+        <div role="alert">
+          <p>{l.changed}</p>
+          <Summary catalog={catalog} details={details} locale={locale} />
+        </div>
+      )}
       <fieldset disabled={pending}>
         <legend>{l.attendance}</legend>
         <Choices
@@ -245,29 +307,54 @@ export function DetailEditor({
           .map((label) => {
             const previous = before?.dietary.find((d) => d.id === label.id);
             const count = details.dietary.find((d) => d.id === label.id)?.count;
+            const id = "dietary-" + label.id;
+            const error = errors[id];
             return (
-              <label key={label.id}>
-                <Badge label={label} locale={locale} />
+              <div key={label.id} className="field">
+                <label htmlFor={id}>
+                  <Badge label={label} locale={locale} />
+                </label>
                 <input
+                  id={id}
+                  aria-invalid={error ? true : undefined}
+                  aria-describedby={error ? id + "-error" : undefined}
                   type="number"
                   min={0}
                   step={1}
                   max={label.hidden ? previous?.count : undefined}
                   inputMode="numeric"
-                  value={count ?? ""}
+                  value={raw[label.id] ?? count ?? ""}
                   placeholder="0"
-                  onChange={(e) =>
-                    change({
-                      ...details,
-                      dietary: quantity(
-                        details,
-                        label.id,
-                        Number(e.target.value),
-                      ),
-                    })
-                  }
+                  onInput={(e) => {
+                    // A native number input exposes both a partial exponent
+                    // and a deliberate clear as "". Track badInput even when
+                    // React sees no value change. Keep the last valid count.
+                    const input = e.currentTarget;
+                    const next = { ...raw };
+                    const value = Number(input.value);
+                    if (
+                      input.validity.badInput ||
+                      !Number.isSafeInteger(value) ||
+                      value < 0
+                    ) {
+                      next[label.id] = input.value;
+                      change(details);
+                    } else {
+                      delete next[label.id];
+                      change({
+                        ...details,
+                        dietary: quantity(details, label.id, value),
+                      });
+                    }
+                    setRaw(next);
+                  }}
                 />
-              </label>
+                {error && (
+                  <p className="field__error" id={id + "-error"}>
+                    {error}
+                  </p>
+                )}
+              </div>
             );
           })}
       </fieldset>
@@ -281,12 +368,24 @@ export function DetailEditor({
               <label>
                 {l.personName}
                 <input
+                  id={"person-" + p.id}
+                  aria-invalid={errors["person-" + p.id] ? true : undefined}
+                  aria-describedby={
+                    errors["person-" + p.id]
+                      ? "person-" + p.id + "-error"
+                      : undefined
+                  }
                   autoComplete="off"
                   maxLength={200}
                   value={p.name ?? ""}
                   onChange={(e) => person(i, { name: e.target.value || null })}
                 />
               </label>
+              {errors["person-" + p.id] && (
+                <p className="field__error" id={"person-" + p.id + "-error"}>
+                  {errors["person-" + p.id]}
+                </p>
+              )}
               <label>
                 {l.type}
                 <select

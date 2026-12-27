@@ -53,23 +53,31 @@ export function labelFilter(labels: GuestLabel[], input: string[]) {
     ),
   );
 }
-export async function catalogFor<HKT extends PgQueryResultHKT>(
+export async function loadCatalog<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
-  member: WeddingMembership,
+  weddingId: string,
 ) {
   const [saved] = await db
     .select()
     .from(guestCatalogs)
-    .where(eq(guestCatalogs.weddingId, member.weddingId));
-  const plannerManagement = saved?.plannerManagement ?? false;
+    .where(eq(guestCatalogs.weddingId, weddingId));
   return {
     labels: saved?.labels ?? defaultGuestLabels(),
     version: saved?.version ?? 0,
-    plannerManagement,
+    plannerManagement: saved?.plannerManagement ?? false,
+  };
+}
+export async function catalogFor<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+) {
+  const catalog = await loadCatalog(db, member.weddingId);
+  return {
+    ...catalog,
     canGrant: member.role === "partner",
     canManageParts:
       member.role === "partner" ||
-      (member.role === "planner" && plannerManagement),
+      (member.role === "planner" && catalog.plannerManagement),
   };
 }
 export async function assignedLabels<HKT extends PgQueryResultHKT>(

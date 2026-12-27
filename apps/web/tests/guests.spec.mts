@@ -869,8 +869,7 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
     ).toBe(200);
     await button("Confirm deletion").click();
     await expect(page.getByRole("alert")).toContainText("changed");
-    await button("Close").click();
-    await manage();
+    await expect(button("Confirm deletion")).toHaveCount(0);
     await button("Delete label · Brunch").click();
     await expect(dialog).toContainText("Changed");
     await dialog.getByRole("checkbox", { name: /Dinner/ }).check();
@@ -881,5 +880,245 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
     const result = (await (await partner.request.get(api)).json()).data;
     expect(result.items[0].details.labels).toHaveLength(4);
     expect(JSON.stringify(result.catalog)).not.toContain("Brunch");
+  });
+});
+
+function partnerLabels({ api, partner }: Directory) {
+  const read = async () => (await (await partner.request.get(api)).json()).data;
+  const change = async (expectedVersion: number, change: object) => {
+    const result = await partner.request.post(api + "/labels", {
+      headers: { origin: base },
+      data: { expectedVersion, change },
+    });
+    expect(result.status()).toBe(200);
+    return (await result.json()).data;
+  };
+  return { read, change };
+}
+test("a concurrent new allergy and person survive an attendance save", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { read, change } = partnerLabels(directory);
+    const { url, saved, confirmed } = await draftConfirmation(directory);
+    await confirmed.uncheck();
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await change(0, {
+      action: "create",
+      type: "dietary",
+      name: "New peanut allergy",
+    });
+    const { id } = (await read()).catalog.labels.at(-1);
+    const person = {
+      id: randomUUID(),
+      number: 1,
+      age: "adult",
+      name: "Synthetic adult",
+      labels: [id],
+    };
+    const details = {
+      labels: [],
+      dietary: [{ id, count: 1 }],
+      people: [person],
+    };
+    const response = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, details, expectedVersion: 1, catalogVersion: 1 },
+    });
+    expect(response.status()).toBe(200);
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("rowheader")).toContainText(
+      "New peanut allergy × 1",
+    );
+    expect(await saved()).toMatchObject({
+      version: 3,
+      details: { ...details, labels: ["dinner"] },
+    });
+  });
+});
+
+test("renaming a dietary label blocks stale writes including guarded Back until explicit review", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "dietary", name: "Nut allergy" });
+    const { id } = (await read()).catalog.labels.at(-1);
+    const { saved } = await draftConfirmation(directory);
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("spinbutton", { name: /Nut allergy/ }).fill("2");
+    await change(1, { action: "rename", id, name: "Shellfish" });
+    const save = page.getByRole("button", { name: "Save group" });
+    await save.click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Nut allergy × 2");
+    await expect(alert).toContainText("Shellfish × 2");
+    await expect(save).toBeDisabled();
+    await page.goBack();
+    const guard = page.getByRole("dialog", { name: "Unsaved changes" });
+    await guard.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(alert).toBeFocused();
+    expect((await saved()).version).toBe(1);
+    await page.getByRole("button", { name: "Accept proposed changes" }).click();
+    await page.getByRole("spinbutton", { name: /Shellfish/ }).fill("1");
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await saved()).toMatchObject({
+      version: 2,
+      details: { dietary: [{ id, count: 1 }] },
+    });
+  });
+});
+
+test("partial numeric input never clears a saved diet through Save, Back or reconnect", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { saved } = await draftConfirmation(directory);
+    const details = page.getByText("Attendance, labels and people");
+    await details.click();
+    const vegan = page.getByRole("spinbutton", { name: /Vegan/ });
+    const save = page.getByRole("button", { name: "Save group" });
+    await vegan.fill("1");
+    await save.click();
+    await page.getByRole("button", { name: /Edit group.*Synthetic/ }).click();
+    await details.click();
+    await expect(vegan).toHaveValue("1");
+    let writes = 0;
+    page.on("request", (r) => {
+      if (r.method() === "PATCH") writes++;
+    });
+    await vegan.press("End");
+    await vegan.press("e");
+    expect(
+      await vegan.evaluate((el: HTMLInputElement) => el.validity.badInput),
+    ).toBe(true);
+    await save.click();
+    await expect(vegan).toBeFocused();
+    await expect(vegan).toHaveAccessibleDescription(/whole number/);
+    await page.goBack();
+    const guard = page.getByRole("dialog", { name: "Unsaved changes" });
+    await guard.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(vegan).toBeFocused();
+    expect(writes).toBe(0);
+    await vegan.fill("1");
+    await page.context().setOffline(true);
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Offline");
+    await vegan.press("End");
+    await vegan.press("e");
+    const attempts = writes;
+    await page.context().setOffline(false);
+    await expect(vegan).toHaveAccessibleDescription(/whole number/);
+    await expect(page.getByRole("alert")).toContainText("cannot exceed");
+    expect(writes).toBe(attempts);
+    expect(await saved()).toMatchObject({
+      version: 2,
+      details: { dietary: [{ id: "vegan", count: 1 }] },
+    });
+    await vegan.fill("0");
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await saved()).details.dietary).toEqual([]);
+  });
+});
+
+test("a manager draft survives concurrent creates and compares overlapping renames", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await page.goto(path);
+    await button("Manage labels").click();
+    await button("Add label · Event Attendance").click();
+    const name = page.getByLabel("Label name");
+    await name.fill("  ");
+    await button("Save").click();
+    await expect(name).toHaveAccessibleDescription(/Enter a name/);
+    await name.fill("Late Party");
+    await change(0, { action: "create", type: "general", name: "Relatives" });
+    await button("Save").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    await expect(name).toHaveValue("Late Party");
+    await button("Save").click();
+    await button("Manage labels").click();
+    await expect(button("Rename · Relatives")).toBeVisible();
+    await button("Rename · Late Party").click();
+    await name.fill("Sunset");
+    const { id } = (await read()).catalog.labels.at(-1);
+    await change(2, { action: "rename", id, name: "Sunrise" });
+    await button("Save").click();
+    await expect(button("Save")).toBeDisabled();
+    await expect(page.getByRole("dialog")).toContainText("Sunrise");
+    await expect(name).toHaveValue("Sunset");
+    expect((await read()).catalog.version).toBe(3);
+    await button("Accept proposed changes").click();
+    await button("Save").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await read()).catalog.labels.at(-1)).toMatchObject({
+      id,
+      name: "Sunset",
+    });
+  });
+});
+
+test("partner hiding and deleting labels cannot leave stale assignments on a new group", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "general", name: "Team" });
+    const { id } = (await read()).catalog.labels.at(-1);
+    await page.goto(path);
+    await page.getByRole("button", { name: "Add group" }).click();
+    for (const [name, value] of [
+      ["Group name", "Draft"],
+      ["Adults", "2"],
+      ["Children", "0"],
+    ]) {
+      await page.getByRole("textbox", { name }).fill(value);
+    }
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("checkbox", { name: /Team/ }).check();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await page.getByRole("spinbutton", { name: /Vegan/ }).fill("1");
+    await change(1, { action: "hide", id: "vegan", hidden: true });
+    const { removal } = await change(2, { action: "preview", id });
+    await change(2, {
+      action: "delete",
+      id,
+      preview: removal.preview,
+      confirmed: true,
+      replacements: [],
+    });
+    const save = page.getByRole("button", { name: "Save group" });
+    await save.click();
+    await expect(save).toBeDisabled();
+    await expect(page.getByRole("alert")).toContainText("Team");
+    await expect(page.getByRole("alert")).toContainText("Vegan × 1");
+    await expect(page.getByRole("checkbox", { name: /Team/ })).toHaveCount(0);
+    await expect(page.getByRole("spinbutton", { name: /Vegan/ })).toHaveCount(
+      0,
+    );
+    expect((await read()).items).toHaveLength(0);
+    await page.getByRole("button", { name: "Accept proposed changes" }).click();
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await read()).items[0].details).toEqual({
+      labels: ["dinner"],
+      people: [],
+      dietary: [],
+    });
   });
 });

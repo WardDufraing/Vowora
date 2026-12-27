@@ -9,6 +9,7 @@ import {
   createGuestGroupSchema,
   updateGuestGroupSchema,
   type GuestGroup,
+  type GuestLabel,
   type CreateGuestGroup,
   type UpdateGuestGroup,
 } from "@vowora/contracts";
@@ -42,6 +43,7 @@ import {
   assignedLabels,
   assignedTo,
   catalogFor,
+  loadCatalog,
   labelFilter,
   checkAssignments,
   changeCatalog,
@@ -252,14 +254,31 @@ const keys = ["name", "adults", "children", "confirmed", "details"] as const;
 async function recordActivity<HKT extends PgQueryResultHKT>(
   call: Call<HKT>,
   saved: GuestGroup,
+  labels: GuestLabel[],
   before?: GuestGroup,
 ) {
   const occurredAt = new Date();
   const changedFields = keys.filter(
     (key) => !isDeepStrictEqual(saved[key], before?.[key]),
   );
-  const changes = (row: GuestGroup) =>
-    Object.fromEntries(changedFields.map((key) => [key, row[key]]));
+  // Only private field history retains custom names. The catalog can later
+  // rename or delete them, so an ID alone cannot describe this change.
+  const changes = (row: GuestGroup) => {
+    const values = Object.fromEntries(
+      changedFields.map((key) => [key, row[key]]),
+    );
+    const details = row.details;
+    if (!changedFields.includes("details") || !details) return values;
+    const ids = new Set([
+      ...details.labels,
+      ...details.dietary.map((d) => d.id),
+      ...details.people.flatMap((p) => p.labels),
+    ]);
+    const customLabels = labels
+      .filter((l) => l.name !== null && ids.has(l.id))
+      .map(({ id, type, name }) => ({ id, type, name }));
+    return customLabels.length ? { ...values, customLabels } : values;
+  };
   await call.session.insert(guestActivity).values({
     weddingId: call.authorization.activeWeddingId!,
     actorId: call.authorization.actorId,
@@ -284,7 +303,8 @@ export async function createGuestGroup<HKT extends PgQueryResultHKT>(
   operation: AuthorizedServerOperation,
   raw: CreateGuestGroup,
 ) {
-  const { requestId, ...fields } = createGuestGroupSchema.parse(raw);
+  const { requestId, catalogVersion, ...fields } =
+    createGuestGroupSchema.parse(raw);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
     const { weddingId, actorId: creatorActorId, member } = await writer(call);
     const requestFingerprint = createHash("sha256")
@@ -304,14 +324,21 @@ export async function createGuestGroup<HKT extends PgQueryResultHKT>(
       })
       .returning(projection);
     if (created) {
-      if (fields.details)
+      // Resolve replay before checking the catalog. A lost successful POST
+      // still returns its single group even after another member edits labels.
+      const catalog = fields.details
+        ? await catalogFor(call.session, member)
+        : undefined;
+      if (catalog && catalog.version !== catalogVersion)
+        throw new GuestGroupError("catalog_changed");
+      if (fields.details && catalog)
         checkAssignments(
-          (await catalogFor(call.session, member)).labels,
+          catalog.labels,
           fields.details,
           fields.adults + fields.children,
         );
       const saved = groupRecord(created);
-      await recordActivity(call, saved);
+      await recordActivity(call, saved, catalog?.labels ?? []);
       return saved;
     }
     const [existing] = await call.session
@@ -337,7 +364,8 @@ export async function updateGuestGroup<HKT extends PgQueryResultHKT>(
   id: string,
   raw: UpdateGuestGroup,
 ) {
-  const { expectedVersion, ...fields } = updateGuestGroupSchema.parse(raw);
+  const { expectedVersion, catalogVersion, ...fields } =
+    updateGuestGroupSchema.parse(raw);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
     const { weddingId, member } = await writer(call, id);
     const target = and(eq(groups.weddingId, weddingId), eq(groups.id, id));
@@ -353,9 +381,14 @@ export async function updateGuestGroup<HKT extends PgQueryResultHKT>(
     // A legacy or counts-only PATCH must preserve details and cannot
     // reduce the headcount below any existing dietary category.
     const details = fields.details ?? before.details;
-    if (details)
+    const catalog = details
+      ? await catalogFor(call.session, member)
+      : undefined;
+    if (fields.details && catalogVersion !== catalog?.version)
+      throw new GuestGroupError("catalog_changed");
+    if (details && catalog)
       checkAssignments(
-        (await catalogFor(call.session, member)).labels,
+        catalog.labels,
         details,
         fields.adults + fields.children,
         before.details,
@@ -376,7 +409,7 @@ export async function updateGuestGroup<HKT extends PgQueryResultHKT>(
       .returning(projection);
     if (!saved) throw new GuestGroupError("conflict");
     const updated = groupRecord(saved);
-    await recordActivity(call, updated, before);
+    await recordActivity(call, updated, catalog?.labels ?? [], before);
     return updated;
   });
 }
@@ -411,7 +444,11 @@ export async function readGuestGroup<HKT extends PgQueryResultHKT>(
       )
       .limit(1);
     if (!group) throw new GuestGroupError("denied");
-    return groupRecord(group);
+    const { version, labels } = await loadCatalog(
+      call.session,
+      call.authorization.activeWeddingId!,
+    );
+    return { ...groupRecord(group), catalog: { version, labels } };
   });
 }
 
@@ -426,6 +463,7 @@ export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
     const catalog = await catalogFor(call.session, member);
     if (catalog.version !== expectedVersion)
       throw new GuestGroupError("catalog_changed");
+    const originalLabels = catalog.labels;
     const target = changeCatalog(catalog, change);
     if (
       change.action === "hide" &&
@@ -496,7 +534,12 @@ export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
           )
           .returning(projection);
         if (!saved) throw new GuestGroupError("catalog_changed");
-        await recordActivity(call, groupRecord(saved), groupRecord(row));
+        await recordActivity(
+          call,
+          groupRecord(saved),
+          originalLabels,
+          groupRecord(row),
+        );
       }
     }
     const version = expectedVersion + 1;

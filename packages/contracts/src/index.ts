@@ -7,6 +7,7 @@ import {
 export * from "./guests.js";
 export * from "./guest-labels.js";
 import {
+  guestCatalogSchema,
   guestLabelCommandSchema,
   guestLabelFilterSchema,
   guestLabelResultSchema,
@@ -814,7 +815,11 @@ export const guestLabelResponseSchema = z.strictObject({
   meta: responseMetadataSchema,
 });
 export const guestGroupResponseSchema = z.strictObject({
-  data: guestGroupSchema,
+  data: guestGroupSchema.extend({
+    catalog: guestCatalogSchema
+      .pick({ version: true, labels: true })
+      .optional(),
+  }),
   meta: responseMetadataSchema,
 });
 export const guestCollectionResponseSchema = z.strictObject({
@@ -3127,8 +3132,14 @@ export const openApiDocument = {
       }),
       GuestLabelFilter: z.toJSONSchema(guestLabelFilterSchema, { io: "input" }),
       GuestLabelResponse: z.toJSONSchema(guestLabelResponseSchema),
-      CreateGuestGroup: z.toJSONSchema(createGuestGroupSchema, { io: "input" }),
-      UpdateGuestGroup: z.toJSONSchema(updateGuestGroupSchema, { io: "input" }),
+      CreateGuestGroup: {
+        ...z.toJSONSchema(createGuestGroupSchema, { io: "input" }),
+        dependentRequired: { details: ["catalogVersion"] },
+      },
+      UpdateGuestGroup: {
+        ...z.toJSONSchema(updateGuestGroupSchema, { io: "input" }),
+        dependentRequired: { details: ["catalogVersion"] },
+      },
       GuestGroupResponse: z.toJSONSchema(guestGroupResponseSchema),
       GuestCollectionResponse: z.toJSONSchema(guestCollectionResponseSchema),
       CreateContact: z.toJSONSchema(createContactSchema, {

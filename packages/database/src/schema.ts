@@ -1730,6 +1730,12 @@ export const guestGroups = pgTable(
 
 // DEC-737–739. Keep personal field changes separate from operational events.
 // Activity survives a future permanent deletion (DEC-733).
+type GuestActivityFields = Partial<import("@vowora/contracts").GuestGroup> & {
+  customLabels?: Pick<
+    import("@vowora/contracts").GuestLabel,
+    "id" | "type" | "name"
+  >[];
+};
 export const guestActivity = pgTable(
   "guest_activity",
   {
@@ -1739,12 +1745,8 @@ export const guestActivity = pgTable(
     version: integer("version").notNull(),
     actorId: uuid("actor_id").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-    previous: jsonb("previous")
-      .$type<Partial<import("@vowora/contracts").GuestGroup>>()
-      .notNull(),
-    current: jsonb("current")
-      .$type<Partial<import("@vowora/contracts").GuestGroup>>()
-      .notNull(),
+    previous: jsonb("previous").$type<GuestActivityFields>().notNull(),
+    current: jsonb("current").$type<GuestActivityFields>().notNull(),
   },
   (t) => [
     foreignKey({

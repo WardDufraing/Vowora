@@ -16,10 +16,13 @@ export const guestFieldsSchema = z.strictObject({
   confirmed: z.boolean(),
   details: guestDetailsSchema.optional(),
 });
-export const createGuestGroupSchema = guestFieldsSchema.extend({
+const versionedDetails = guestFieldsSchema
+  .extend({ catalogVersion: z.int32().nonnegative().optional() })
+  .refine((v) => !v.details || v.catalogVersion !== undefined);
+export const createGuestGroupSchema = versionedDetails.safeExtend({
   requestId: z.uuid(),
 });
-export const updateGuestGroupSchema = guestFieldsSchema.extend({
+export const updateGuestGroupSchema = versionedDetails.safeExtend({
   expectedVersion: z.int32().positive(),
 });
 export const guestGroupSchema = guestFieldsSchema.extend({

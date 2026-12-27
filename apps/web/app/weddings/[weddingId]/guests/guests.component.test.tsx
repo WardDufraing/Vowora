@@ -475,7 +475,12 @@ it.each(["en", "nl", "de", "fr"] as const)(
 it("keeps overlapping attendance edits for review and shows the latest saved parts", async () => {
   const catalog = { ...data.catalog, labels: defaultGuestLabels() };
   const details = { labels: ["reception"], people: [], dietary: [] };
-  const saved = { ...group, version: 2, details };
+  const saved = {
+    ...group,
+    version: 2,
+    details,
+    catalog: { labels: catalog.labels, version: catalog.version },
+  };
   const fetch = vi
     .fn()
     .mockResolvedValueOnce(new Response(null, { status: 409 }))
@@ -500,4 +505,159 @@ it("keeps overlapping attendance edits for review and shows the latest saved par
   fireEvent.click(screen.getByText("Use saved values"));
   expect(dinner).not.toBeChecked();
   expect(screen.getByRole("checkbox", { name: /Reception/ })).toBeChecked();
+});
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "associates dietary and optional person validation with each input in %s",
+  (locale) => {
+    const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+    const l = labelMessages[locale];
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <GuestEditor
+        {...props}
+        locale={locale}
+        catalog={catalog}
+        group={group}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText(l.details));
+    fireEvent.click(screen.getByText(l.addAdult));
+    const vegan = screen.getByRole("spinbutton", { name: new RegExp(l.vegan) });
+    const person = screen.getByRole("textbox", { name: l.personName });
+    fireEvent.change(person, { target: { value: "  " } });
+    fireEvent.input(vegan, { target: { value: "-1" } });
+    fireEvent.click(screen.getByText(guestMessages[locale].save));
+    expect(vegan).toHaveFocus();
+    expect(vegan).toHaveValue(-1);
+    expect(vegan).toHaveAccessibleDescription(
+      l.range.replace("{min}", "0").replace("{max}", "3"),
+    );
+    expect(person).toHaveAccessibleDescription(l.invalidName);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("retains a saved hidden assignment, showing the rejected increase and the allowed proposal", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const latest = defaultGuestLabels();
+  latest[4].hidden = true;
+  const details = {
+    labels: ["dinner"],
+    people: [],
+    dietary: [{ id: "vegan", count: 1 }],
+  };
+  const current = {
+    ...group,
+    details,
+    catalog: { labels: latest, version: 1 },
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...group, details, version: 2 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={{ ...group, details }}
+      onClose={onClose}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  const vegan = screen.getByRole("spinbutton", { name: /Vegan/ });
+  fireEvent.input(vegan, { target: { value: "2" } });
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Vegan × 2");
+  expect(alert).toHaveTextContent("Vegan (Hidden labels) × 1");
+  expect(save).toBeDisabled();
+  expect(vegan).toHaveValue(1);
+  fireEvent.click(screen.getByText(labelMessages.en.accept));
+  fireEvent.click(save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+    catalogVersion: 1,
+    details,
+  });
+});
+
+it("displays an overlapping saved allergy even if the draft has no such category", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const custom = {
+    id: weddingId,
+    name: "Allergy",
+    type: "dietary",
+    hidden: false,
+    color: "#123456",
+  };
+  const details = {
+    labels: [],
+    people: [],
+    dietary: [{ id: custom.id, count: 1 }],
+  };
+  const current = {
+    ...group,
+    version: 2,
+    details,
+    catalog: { labels: [...catalog.labels, custom], version: 1 },
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={group}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  fireEvent.input(screen.getByRole("spinbutton", { name: /Vegan/ }), {
+    target: { value: "2" },
+  });
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Allergy × 1");
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(screen.getByRole("spinbutton", { name: /Allergy/ })).toHaveValue(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("shows unresolved identifiers and quantities and never writes an incomplete snapshot", () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const details = {
+    labels: [],
+    people: [],
+    dietary: [{ id: weddingId, count: 2 }],
+  };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={{ ...group, details }}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  expect(screen.getByRole("alert")).toHaveTextContent(weddingId + " × 2");
+  fireEvent.click(screen.getByText("Save group"));
+  expect(fetch).not.toHaveBeenCalled();
 });

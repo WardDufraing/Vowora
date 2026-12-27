@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
-import { emptyGuestDetails, type GuestLabelCommand } from "@vowora/contracts";
+import {
+  defaultGuestLabels,
+  emptyGuestDetails,
+  type GuestLabelCommand,
+} from "@vowora/contracts";
 import { eq } from "drizzle-orm";
 import { describe, it, expect } from "vitest";
 import { authorizeWeddingServerOperation } from "@vowora/domain";
@@ -193,7 +197,10 @@ describe("guest groups", () => {
       expect((await list(actor.helper)).editable).toBe(false);
       const view = () =>
         authorize(db, actor.helper, weddingId, group.id, "view");
-      expect(await readGuestGroup(db, await view(), group.id)).toEqual(group);
+      expect(await readGuestGroup(db, await view(), group.id)).toEqual({
+        ...group,
+        catalog: { version: 0, labels: defaultGuestLabels() },
+      });
       await expect(
         updateGuestGroup(db, await view(), group.id, {
           ...fields,
@@ -303,6 +310,87 @@ describe("guest groups", () => {
   });
 });
 describe("guest labels", () => {
+  it("rejects stale allergy meanings and keeps both historical names private after deletion", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const op = (id?: string) => authorize(db, actor.partner, weddingId, id);
+      const manage = async (
+        expectedVersion: number,
+        change: GuestLabelCommand["change"],
+      ) => manageGuestLabels(db, await op(), { expectedVersion, change });
+      await manage(0, {
+        action: "create",
+        type: "dietary",
+        name: "Nut allergy",
+      });
+      const catalog = (
+        await listGuestGroups(db, {
+          actorId: actor.partner,
+          weddingId,
+          limit: 1,
+        })
+      ).catalog;
+      const id = catalog.labels.at(-1)!.id;
+      const details = { ...emptyGuestDetails(), dietary: [{ id, count: 1 }] };
+      const group = await createGuestGroup(db, await op(), {
+        ...input(),
+        details,
+        catalogVersion: 1,
+      });
+      await manage(1, { action: "rename", id, name: "Shellfish" });
+      const patch = {
+        ...fields,
+        details: { ...details, dietary: [{ id, count: 2 }] },
+        expectedVersion: 1,
+        catalogVersion: 1,
+      };
+      await expect(
+        updateGuestGroup(db, await op(group.id), group.id, patch),
+      ).rejects.toMatchObject({ reason: "catalog_changed" });
+      const saved = await readGuestGroup(
+        db,
+        await authorize(db, actor.partner, weddingId, group.id, "view"),
+        group.id,
+      );
+      expect(saved).toMatchObject({
+        version: 1,
+        details,
+        catalog: { version: 2 },
+      });
+      expect(saved.catalog.labels.at(-1)).toMatchObject({
+        id,
+        name: "Shellfish",
+      });
+      const { removal } = await manage(2, { action: "preview", id });
+      await manage(2, {
+        action: "delete",
+        id,
+        preview: removal!.preview,
+        replacements: [],
+        confirmed: true,
+      });
+      const history = await db
+        .select()
+        .from(tables.guestActivity)
+        .orderBy(tables.guestActivity.version);
+      expect(history).toHaveLength(2);
+      expect(history[0].current).toMatchObject({
+        details,
+        customLabels: [{ id, type: "dietary", name: "Nut allergy" }],
+      });
+      expect(history[1].previous).toMatchObject({
+        details,
+        customLabels: [{ id, type: "dietary", name: "Shellfish" }],
+      });
+      expect(history[1].current).toEqual({ details: emptyGuestDetails() });
+      for (const rows of [
+        await db.select().from(tables.auditEvents),
+        await db.select().from(tables.outboxEvents),
+      ])
+        expect(JSON.stringify(rows)).not.toMatch(/Nut allergy|Shellfish/);
+    });
+  });
   it("tracks overlapping quantities, individual matches, gaps and hidden labels across pages without changing headcounts", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);
@@ -339,7 +427,13 @@ describe("guest labels", () => {
         { id: "vegetarian", count: 2 },
       ];
       details.labels = ["dinner", vip];
-      const body = { ...input(), adults: 2, children: 0, details };
+      const body = {
+        ...input(),
+        adults: 2,
+        children: 0,
+        details,
+        catalogVersion: 1,
+      };
       const group = await createGuestGroup(db, await op(), body);
       await createGuestGroup(db, await op(), { ...input(), name: "A" });
       await manage(1, { action: "hide", id: "vegan", hidden: true });
@@ -352,6 +446,13 @@ describe("guest labels", () => {
       expect(await createGuestGroup(db, await op(), body)).toEqual(group);
       await expect(
         createGuestGroup(db, await op(), { ...body, requestId: randomUUID() }),
+      ).rejects.toMatchObject({ reason: "catalog_changed" });
+      await expect(
+        createGuestGroup(db, await op(), {
+          ...body,
+          catalogVersion: 2,
+          requestId: randomUUID(),
+        }),
       ).rejects.toMatchObject({ reason: "invalid_labels" });
       const edit = async (
         expectedVersion: number,
@@ -362,6 +463,7 @@ describe("guest labels", () => {
           adults: 2,
           children: 0,
           expectedVersion,
+          catalogVersion: (await list()).catalog.version,
           ...patch,
         });
       for (const patch of [
@@ -431,7 +533,10 @@ describe("guest labels", () => {
         .orderBy(tables.guestActivity.version);
       expect(history[2]).toMatchObject({
         actorId: actor.partner,
-        previous: { details: named },
+        previous: {
+          details: named,
+          customLabels: [{ id: vip, name: "Private VIP", type: "general" }],
+        },
         current: { details: { labels: ["dinner"] } },
       });
     });
@@ -481,6 +586,7 @@ describe("guest labels", () => {
       await expect(
         createGuestGroup(db, await foreign(), {
           ...input(),
+          catalogVersion: 0,
           details: { ...emptyGuestDetails(), labels: [part] },
         }),
       ).rejects.toMatchObject({ reason: "invalid_labels" });
@@ -539,6 +645,7 @@ describe("guest labels", () => {
           ) => manageGuestLabels(db, await op(), { expectedVersion, change });
           const body = {
             ...input(),
+            catalogVersion: 0,
             details: { ...emptyGuestDetails(), labels: ["dinner"] },
           };
           const race = await Promise.allSettled([
@@ -563,6 +670,7 @@ describe("guest labels", () => {
           const assign = async (d: DB) =>
             createGuestGroup(d, await op(d), {
               ...input(),
+              catalogVersion: (await list()).catalog.version,
               details: { ...emptyGuestDetails(), labels: [part, "dance"] },
             });
           const group = await assign(db);
@@ -575,6 +683,19 @@ describe("guest labels", () => {
             action: "order",
             parts: [part, "dance", "dinner", "ceremony", "reception"],
           });
+          await expect(
+            updateGuestGroup(
+              db,
+              await authorize(db, actor.partner, weddingId, group.id),
+              group.id,
+              {
+                ...fields,
+                details: group.details,
+                expectedVersion: 1,
+                catalogVersion: version + 1,
+              },
+            ),
+          ).rejects.toMatchObject({ reason: "catalog_changed" });
           const ordered = await list();
           expect(ordered.catalog.labels[0]).toMatchObject({
             name: "Coffee",
@@ -603,6 +724,22 @@ describe("guest labels", () => {
             await expect(remove(fresh.preview, invalid)).rejects.toThrow();
           await remove(fresh.preview, ["ceremony", "dance", "reception"]);
           const final = await list();
+          const history = await db
+            .select()
+            .from(tables.guestActivity)
+            .where(eq(tables.guestActivity.groupId, group.id))
+            .orderBy(tables.guestActivity.version);
+          expect(history[0].current).toMatchObject({
+            customLabels: [{ id: part, name: "Tea", type: "attendance" }],
+          });
+          expect(history[1].previous).toMatchObject({
+            customLabels: [{ id: part, name: "Coffee", type: "attendance" }],
+          });
+          for (const rows of [
+            await db.select().from(tables.auditEvents),
+            await db.select().from(tables.outboxEvents),
+          ])
+            expect(JSON.stringify(rows)).not.toMatch(/Tea|Coffee/);
           expect(final.catalog.labels.some((l) => l.id === part)).toBe(false);
           expect(
             final.items
