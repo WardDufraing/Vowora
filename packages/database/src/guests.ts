@@ -464,6 +464,7 @@ export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
     if (catalog.version !== expectedVersion)
       throw new GuestGroupError("catalog_changed");
     const originalLabels = catalog.labels;
+    const previousPlannerManagement = catalog.plannerManagement;
     const target = changeCatalog(catalog, change);
     if (
       change.action === "hide" &&
@@ -557,7 +558,16 @@ export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
       "guest_catalog.updated",
       "guest_catalog",
       weddingId,
-      { version, change: change.action },
+      {
+        version,
+        change: change.action,
+        ...(change.action === "grant"
+          ? {
+              previousPlannerManagement,
+              plannerManagement: catalog.plannerManagement,
+            }
+          : {}),
+      },
       new Date(),
     );
     return { version };

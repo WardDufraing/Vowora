@@ -144,7 +144,11 @@ export const guestLabelCommandSchema = z.strictObject({
       hidden: z.boolean(),
     }),
     z.strictObject({ action: z.literal("order"), parts: ids }),
-    z.strictObject({ action: z.literal("grant"), enabled: z.boolean() }),
+    z.strictObject({
+      action: z.literal("grant"),
+      enabled: z.boolean(),
+      confirmed: z.literal(true),
+    }),
     z.strictObject({ action: z.literal("preview"), ...target }),
     z.strictObject({
       action: z.literal("delete"),

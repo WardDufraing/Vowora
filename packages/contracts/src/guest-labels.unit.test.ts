@@ -74,7 +74,7 @@ it("accepts explicit zero without creating assignments, rejects invalid counts, 
     },
     { action: "color", id: "vegan", color: "url(example)" },
     { action: "order", parts: ["dinner", "dinner"] },
-    { action: "grant", enabled: true, weddingId: "other" },
+    { action: "grant", enabled: true, confirmed: true, weddingId: "other" },
   ])
     expect(
       guestLabelCommandSchema.safeParse({ expectedVersion: 0, change }).success,
@@ -111,3 +111,21 @@ it("projects removals without changing the source preview or duplicating replace
   expect(general.people[0].labels).toEqual(["vegan"]);
   expect(details).toEqual(original);
 });
+
+it.each([true, false])(
+  "requires explicit confirmation when setting planner management to %s",
+  (enabled) => {
+    const request = {
+      expectedVersion: 0,
+      change: { action: "grant", enabled },
+    };
+    expect(guestLabelCommandSchema.safeParse(request).success).toBe(false);
+    for (const confirmed of [false, "true", 1, true])
+      expect(
+        guestLabelCommandSchema.safeParse({
+          ...request,
+          change: { ...request.change, confirmed },
+        }).success,
+      ).toBe(confirmed === true);
+  },
+);

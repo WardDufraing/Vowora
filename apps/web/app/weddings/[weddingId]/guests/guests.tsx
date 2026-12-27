@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import {
   guestCollectionResponseSchema,
+  guestLabelResponseSchema,
   type GuestCollection,
   type GuestGroup,
 } from "@vowora/contracts";
@@ -10,6 +11,7 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { Summary, LabelFilter } from "./labels";
+import { postLabelChange, type ReorderUndo } from "./catalog";
 import { Manager } from "./manager";
 import { GuestEditor } from "./editor";
 
@@ -35,14 +37,20 @@ export function Guests({
   const [editing, setEditing] = useState<GuestGroup | "new">();
   const [saved, setSaved] = useState(false);
   const [catalogSaved, setCatalogSaved] = useState(false);
+  const [undo, setUndo] = useState<ReorderUndo>();
+  const [undoStatus, setUndoStatus] = useState<
+    "pending" | "restored" | "unavailable" | "failed"
+  >();
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const number = new Intl.NumberFormat(locale);
-  const busy = status === "loading";
+  const busy = status === "loading" || undoStatus === "pending";
   function load(page: string[], saved = false) {
     setStatus("loading");
     setSaved(saved);
     setCatalogSaved(false);
+    setUndo(undefined);
+    setUndoStatus(undefined);
     setCursors([...page]);
   }
   useEffect(() => {
@@ -120,7 +128,39 @@ export function Guests({
       window.removeEventListener("online", refresh);
     };
   }, [api, tag, cursors, filter]);
-  function close(outcome: "cancel" | "saved" | "refresh" | "denied") {
+  // Only restore the order immediately preceding this successful write.
+  // Never substitute a newer version obtained by a directory refresh.
+  async function undoReorder() {
+    if (!undo || busy) return;
+    setUndoStatus("pending");
+    try {
+      const response = await postLabelChange(api, tag, {
+        expectedVersion: undo.expectedVersion,
+        change: { action: "order", parts: undo.parts },
+      });
+      if (response.status === 401 || response.status === 403) {
+        close("denied");
+        setUndoStatus("unavailable");
+        return;
+      }
+      if (response.status === 409) {
+        load(cursors);
+        setUndoStatus("unavailable");
+        return;
+      }
+      if (!response.ok) throw new Error();
+      guestLabelResponseSchema.parse(await response.json());
+      load(cursors);
+      setUndoStatus("restored");
+    } catch {
+      // The response may have been lost. A retry uses the same precondition.
+      setUndoStatus("failed");
+    }
+  }
+  function close(
+    outcome: "cancel" | "saved" | "refresh" | "denied",
+    previousOrder?: ReorderUndo,
+  ) {
     setEditing(undefined);
     setManaging(false);
     if (outcome === "denied") {
@@ -130,6 +170,7 @@ export function Guests({
     if (outcome === "saved" || outcome === "refresh") {
       load(cursors, !managing && outcome === "saved");
       setCatalogSaved(managing && outcome === "saved");
+      setUndo(previousOrder);
     }
   }
   function restoreFocus() {
@@ -164,6 +205,9 @@ export function Guests({
         onClick={(event) => {
           trigger.current = event.currentTarget;
           setSaved(false);
+          setCatalogSaved(false);
+          setUndo(undefined);
+          setUndoStatus(undefined);
           setEditing(group);
         }}
       >
@@ -193,6 +237,8 @@ export function Guests({
               onClick={(e) => {
                 trigger.current = e.currentTarget;
                 setManaging(true);
+                setUndo(undefined);
+                setUndoStatus(undefined);
                 setSaved(false);
                 setCatalogSaved(false);
               }}
@@ -203,9 +249,34 @@ export function Guests({
           {action("new")}
         </div>
       </header>
-      {catalogSaved && <p role="status">{labels.saved}</p>}
+      {catalogSaved && !undo && <p role="status">{labels.saved}</p>}
+      {undo && status === "ready" && (
+        <div className="button-row">
+          {results?.catalog.canManageParts &&
+          results.catalog.version === undo.expectedVersion ? (
+            <>
+              <span role="status">{labels.reordered}</span>
+              <button
+                type="button"
+                className="button button--secondary"
+                disabled={busy}
+                onClick={undoReorder}
+              >
+                {labels.undo}
+              </button>
+            </>
+          ) : (
+            <span role="alert">{labels.unavailable}</span>
+          )}
+        </div>
+      )}
+      {undoStatus === "failed" && <p role="alert">{labels.failed}</p>}
+      {undoStatus === "unavailable" && <p role="alert">{labels.unavailable}</p>}
+      {undoStatus === "restored" && <p role="status">{labels.restored}</p>}
       {saved && <p role="status">{l.saved}</p>}
-      {busy && <p role="status">{l.loading}</p>}
+      {busy && (
+        <p role="status">{undoStatus === "pending" ? l.saving : l.loading}</p>
+      )}
       {status === "denied" && (
         <p id="guest-denied" tabIndex={-1} role="alert">
           {l.denied}

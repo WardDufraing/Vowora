@@ -310,6 +310,63 @@ describe("guest groups", () => {
   });
 });
 describe("guest labels", () => {
+  it("records the direction of confirmed access changes and no-ops without private data", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const grant = async (expectedVersion: number, enabled: boolean) =>
+        manageGuestLabels(db, await authorize(db, actor.partner, weddingId), {
+          expectedVersion,
+          change: { action: "grant", enabled, confirmed: true },
+        });
+      await grant(0, true);
+      await expect(grant(0, false)).rejects.toMatchObject({
+        reason: "catalog_changed",
+      });
+      await grant(1, true);
+      await grant(2, false);
+      const changes = [
+        {
+          version: 1,
+          change: "grant",
+          previousPlannerManagement: false,
+          plannerManagement: true,
+        },
+        {
+          version: 2,
+          change: "grant",
+          previousPlannerManagement: true,
+          plannerManagement: true,
+        },
+        {
+          version: 3,
+          change: "grant",
+          previousPlannerManagement: true,
+          plannerManagement: false,
+        },
+      ];
+      const audit = await db
+        .select()
+        .from(tables.auditEvents)
+        .where(eq(tables.auditEvents.eventType, "guest_catalog.updated"));
+      const outbox = await db
+        .select()
+        .from(tables.outboxEvents)
+        .where(eq(tables.outboxEvents.eventType, "guest_catalog.updated"));
+      expect(audit).toHaveLength(3);
+      expect(outbox).toHaveLength(3);
+      expect(audit.map((v) => v.metadata)).toEqual(
+        expect.arrayContaining(changes),
+      );
+      expect(outbox.map((v) => v.payload)).toEqual(
+        expect.arrayContaining(
+          changes.map((change) => ({ subjectId: weddingId, ...change })),
+        ),
+      );
+      for (const event of [...audit, ...outbox])
+        expect(event).toMatchObject({ actorId: actor.partner, weddingId });
+    });
+  });
   it("rejects stale allergy meanings and keeps both historical names private after deletion", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);
@@ -566,10 +623,14 @@ describe("guest labels", () => {
         reason: "denied",
       });
       await expect(
-        manage(planner, 0, { action: "grant", enabled: true }),
+        manage(planner, 0, { action: "grant", confirmed: true, enabled: true }),
       ).rejects.toMatchObject({ reason: "denied" });
       await manage(planner, 0, { ...create, type: "dietary" });
-      await manage(actor.partner, 1, { action: "grant", enabled: true });
+      await manage(actor.partner, 1, {
+        action: "grant",
+        confirmed: true,
+        enabled: true,
+      });
       await manage(planner, 2, create);
       const list = () =>
         listGuestGroups(db, { actorId: planner, weddingId, limit: 1 });
@@ -593,7 +654,11 @@ describe("guest labels", () => {
       await expect(manage(actor.outsider, 3, create)).rejects.toThrow();
       await manage(planner, 3, { action: "hide", id: part, hidden: true });
       const stale = await op(planner);
-      await manage(actor.partner, 4, { action: "grant", enabled: false });
+      await manage(actor.partner, 4, {
+        action: "grant",
+        confirmed: true,
+        enabled: false,
+      });
       await expect(
         manageGuestLabels(db, stale, {
           expectedVersion: 5,
@@ -747,7 +812,11 @@ describe("guest labels", () => {
               .map((g) => g.details?.labels),
           ).toEqual(Array(2).fill(["dance", "ceremony", "reception"]));
           await expect(
-            manage(version + 3, { action: "grant", enabled: true }),
+            manage(version + 3, {
+              action: "grant",
+              confirmed: true,
+              enabled: true,
+            }),
           ).rejects.toMatchObject({ reason: "catalog_changed" });
         } finally {
           await other.end();

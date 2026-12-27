@@ -661,3 +661,71 @@ it("shows unresolved identifiers and quantities and never writes an incomplete s
   fireEvent.click(screen.getByText("Save group"));
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "reviews localised affected parts including hidden ones and cancels without a write in %s",
+  async (locale) => {
+    const l = labelMessages[locale];
+    const labels = defaultGuestLabels();
+    labels[2].hidden = true;
+    const catalog = {
+      ...data.catalog,
+      canGrant: true,
+      canManageParts: true,
+      plannerManagement: true,
+      labels,
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ data: { ...data, editable: true, catalog }, meta }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    fireEvent.click(await screen.findByText(l.manage));
+    fireEvent.click(screen.getByRole("checkbox", { name: l.grant }));
+    const dialog = screen.getByRole("dialog", { name: l.disable });
+    expect(dialog).toHaveAccessibleDescription(l.disableInfo);
+    expect(dialog).toHaveTextContent(l.affected);
+    expect(dialog).toHaveTextContent(l.dinner);
+    expect(dialog).toHaveTextContent(l.hidden);
+    fireEvent.click(screen.getByText(guestMessages[locale].cancel));
+    expect(screen.getByRole("checkbox", { name: l.grant })).toBeChecked();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it("undo carries the opening order, returned version and session and respects revoked access", async () => {
+  const labels = defaultGuestLabels();
+  const catalog = { ...data.catalog, labels, version: 4, canManageParts: true };
+  const snapshot = (version: number) =>
+    Response.json({
+      data: { ...data, editable: true, catalog: { ...catalog, version } },
+      meta,
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot(4))
+    .mockResolvedValueOnce(Response.json({ data: { version: 5 }, meta }))
+    .mockResolvedValueOnce(snapshot(5))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText("Manage labels"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Move earlier · Dinner" }),
+  );
+  fireEvent.click(await screen.findByText(labelMessages.en.undo));
+  await screen.findByText(guestMessages.en.denied);
+  expect(screen.queryByText(labelMessages.en.undo)).not.toBeInTheDocument();
+  expect(screen.getByText(labelMessages.en.unavailable)).toBeInTheDocument();
+  const [, request] = fetch.mock.calls[3];
+  expect(request.headers["x-vowora-guest-session"]).toBe("session");
+  expect(JSON.parse(request.body)).toEqual({
+    expectedVersion: 5,
+    change: {
+      action: "order",
+      parts: ["ceremony", "reception", "dinner", "dance"],
+    },
+  });
+});

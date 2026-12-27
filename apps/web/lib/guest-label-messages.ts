@@ -51,6 +51,19 @@ const en = {
   empty: "No assignments",
   assigned: "Reassign guests before hiding this part.",
   grant: "Allow planners with guest editing access to manage event parts",
+  enable: "Grant planner access",
+  disable: "Revoke planner access",
+  enableInfo:
+    "Planners who can edit guests will be able to create, rename and delete custom event parts and reorder, hide or restore event parts.",
+  disableInfo:
+    "Planners who can edit guests will lose permission to create, rename and delete custom event parts and to reorder, hide or restore event parts.",
+  unaffected:
+    "Guest editing, label colors and existing assignments are unaffected.",
+  affected: "Affected event parts",
+  reordered: "Event parts reordered.",
+  undo: "Undo reorder",
+  restored: "Previous event order restored.",
+  unavailable: "The previous order can no longer be restored.",
   earlier: "Move earlier",
   later: "Move later",
   order: "Drag event parts or use the buttons to change their order.",
@@ -118,6 +131,19 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     empty: "Geen toewijzingen",
     assigned: "Wijs gasten eerst aan andere onderdelen toe.",
     grant: "Planners die gasten mogen bewerken ook onderdelen laten beheren",
+    enable: "Planners toegang geven",
+    disable: "Toegang van planners intrekken",
+    enableInfo:
+      "Planners die gasten mogen bewerken kunnen aangepaste onderdelen maken, hernoemen en verwijderen en alle onderdelen herschikken, verbergen of herstellen.",
+    disableInfo:
+      "Planners die gasten mogen bewerken verliezen het recht om aangepaste onderdelen te maken, te hernoemen en te verwijderen en alle onderdelen te herschikken, te verbergen of te herstellen.",
+    unaffected:
+      "Gasten bewerken, labelkleuren en bestaande toewijzingen blijven ongewijzigd.",
+    affected: "Betrokken onderdelen",
+    reordered: "Volgorde van onderdelen gewijzigd.",
+    undo: "Volgorde ongedaan maken",
+    restored: "Vorige volgorde hersteld.",
+    unavailable: "De vorige volgorde kan niet meer worden hersteld.",
     earlier: "Naar voren",
     later: "Naar achteren",
     order: "Sleep onderdelen of gebruik de knoppen om de volgorde te wijzigen.",
@@ -185,6 +211,19 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     assigned: "Réaffectez les invités avant de masquer cette partie.",
     grant:
       "Autoriser les organisateurs qui modifient les invités à gérer les parties",
+    enable: "Accorder l’accès aux organisateurs",
+    disable: "Retirer l’accès aux organisateurs",
+    enableInfo:
+      "Les organisateurs qui peuvent modifier les invités pourront créer, renommer et supprimer des parties personnalisées et réorganiser, masquer ou restaurer les parties de l’événement.",
+    disableInfo:
+      "Les organisateurs qui peuvent modifier les invités ne pourront plus créer, renommer et supprimer des parties personnalisées ni réorganiser, masquer ou restaurer les parties de l’événement.",
+    unaffected:
+      "La modification des invités, les couleurs des étiquettes et les affectations actuelles restent inchangées.",
+    affected: "Parties concernées",
+    reordered: "Ordre des parties modifié.",
+    undo: "Annuler la réorganisation",
+    restored: "Ordre précédent rétabli.",
+    unavailable: "L’ordre précédent ne peut plus être rétabli.",
     earlier: "Avancer",
     later: "Reculer",
     order: "Glissez les parties ou utilisez les boutons pour changer l’ordre.",
@@ -253,6 +292,20 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     assigned: "Vor dem Ausblenden Gäste anderen Teilen zuweisen.",
     grant:
       "Planern mit Bearbeitungsrechten für Gäste die Verwaltung von Veranstaltungsteilen erlauben",
+    enable: "Planern Zugriff gewähren",
+    disable: "Planern Zugriff entziehen",
+    enableInfo:
+      "Planer mit Bearbeitungsrechten für Gäste dürfen eigene Veranstaltungsteile erstellen, umbenennen und löschen sowie alle Teile umsortieren, ausblenden oder wieder einblenden.",
+    disableInfo:
+      "Planer mit Bearbeitungsrechten für Gäste dürfen eigene Veranstaltungsteile nicht mehr erstellen, umbenennen oder löschen und keine Teile mehr umsortieren, ausblenden oder wieder einblenden.",
+    unaffected:
+      "Die Bearbeitung von Gästen, Labelfarben und bestehende Zuweisungen bleiben unverändert.",
+    affected: "Betroffene Veranstaltungsteile",
+    reordered: "Reihenfolge der Veranstaltungsteile geändert.",
+    undo: "Umsortierung rückgängig machen",
+    restored: "Vorherige Reihenfolge wiederhergestellt.",
+    unavailable:
+      "Die vorherige Reihenfolge kann nicht mehr wiederhergestellt werden.",
     earlier: "Nach vorne",
     later: "Nach hinten",
     order: "Teile durch Ziehen oder über die Schaltflächen umsortieren.",

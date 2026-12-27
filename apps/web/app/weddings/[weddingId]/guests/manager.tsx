@@ -20,7 +20,7 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
-import { freshCatalog } from "./catalog";
+import { freshCatalog, postLabelChange, type ReorderUndo } from "./catalog";
 import { FormField } from "../../../../components/ui/shared-patterns";
 import { Badge, Choices, Summary, labelName } from "./labels";
 
@@ -44,7 +44,7 @@ export function Manager({
   tag: string;
   locale: AppLocale;
   catalog: GuestCatalog;
-  close: (outcome: Outcome) => void;
+  close: (outcome: Outcome, undo?: ReorderUndo) => void;
   restoreFocus: () => void;
 }) {
   const l = labelMessages[locale],
@@ -57,6 +57,7 @@ export function Manager({
   const [draft, setDraft] = useState<Draft>();
   const [dirty, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
+  const [permission, setPermission] = useState<boolean>();
   const [removal, setRemoval] = useState<Removal>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
@@ -72,10 +73,6 @@ export function Manager({
     (change?: Change, navigate?: boolean) => Promise<GuardSaveResult>
   >(async () => false);
   const exit = useRef(close);
-  useEffect(() => {
-    exit.current = close;
-    save.current = submit;
-  });
   useEffect(
     () =>
       guard?.register({
@@ -104,7 +101,7 @@ export function Manager({
     if (error || discard) notice.current?.focus();
     else if (document.activeElement?.id !== "guest-label-name")
       title.current?.focus();
-  }, [error, discard, draft?.action, removal?.label.id]);
+  }, [error, discard, draft?.action, removal?.label.id, permission]);
   function cancel() {
     if (lock.current) return;
     if (dirty) {
@@ -149,21 +146,15 @@ export function Manager({
     setOffline(undefined);
     let refreshing = false;
     try {
-      const response = await fetch(api + "/labels", {
-        method: "POST",
-        headers: {
-          "x-vowora-guest-session": tag,
-          "content-type": "application/json",
-        },
-        body: JSON.stringify(parsed.data),
-      });
+      const response = await postLabelChange(api, tag, parsed.data);
       if (response.status === 401 || response.status === 403) {
         close("denied");
         return { invalidFieldId: "guest-denied" };
       }
       if (response.status === 409) {
         stale.current = true;
-        // Never retry a destructive confirmation against a newer preview.
+        // Both reviews are bound to the displayed catalog version.
+        setPermission(undefined);
         setRemoval(undefined);
         refreshing = true;
         const problem = await response.json();
@@ -210,7 +201,12 @@ export function Manager({
         });
         return true;
       }
-      close("saved");
+      close(
+        "saved",
+        change.action === "order"
+          ? { parts: parts.map((p) => p.id), expectedVersion: data.version }
+          : undefined,
+      );
       return true;
     } catch {
       stale.current = true;
@@ -225,6 +221,10 @@ export function Manager({
       setPending(false);
     }
   }
+  useEffect(() => {
+    exit.current = close;
+    save.current = submit;
+  });
   function move(id: string, position: number) {
     const order = parts.filter((p) => p.id !== id).map((p) => p.id);
     order.splice(position, 0, id);
@@ -336,29 +336,78 @@ export function Manager({
           }}
         >
           <Dialog.Title ref={title} tabIndex={-1}>
-            {removal
-              ? l.delete
-              : draft
-                ? draft.action === "create"
-                  ? l.add
-                  : l[draft.action]
-                : l.manage}
+            {permission !== undefined
+              ? permission
+                ? l.enable
+                : l.disable
+              : removal
+                ? l.delete
+                : draft
+                  ? draft.action === "create"
+                    ? l.add
+                    : l[draft.action]
+                  : l.manage}
           </Dialog.Title>
           <Dialog.Description>
-            {removal
-              ? l.warning
-              : draft
-                ? draft.action === "create"
-                  ? l[draft.type]
-                  : target
-                    ? labelName(target, locale)
-                    : l.removed
-                : canManageParts
-                  ? l.order
-                  : l.details}
+            {permission !== undefined
+              ? permission
+                ? l.enableInfo
+                : l.disableInfo
+              : removal
+                ? l.warning
+                : draft
+                  ? draft.action === "create"
+                    ? l[draft.type]
+                    : target
+                      ? labelName(target, locale)
+                      : l.removed
+                  : canManageParts
+                    ? l.order
+                    : l.details}
           </Dialog.Description>
           <fieldset disabled={pending || !!offline} className="guest-controls">
-            {draft ? (
+            {permission !== undefined ? (
+              <div>
+                <p>{l.unaffected}</p>
+                <h3>{l.affected}</h3>
+                <ul>
+                  {parts.map((part) => (
+                    <li key={part.id}>
+                      <Badge label={part} locale={locale} />
+                    </li>
+                  ))}
+                </ul>
+                <div className="button-row">
+                  <button
+                    type="button"
+                    className="button button--secondary"
+                    onClick={() => {
+                      setPermission(undefined);
+                      setError(undefined);
+                    }}
+                  >
+                    {g.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className={
+                      permission
+                        ? "button button--primary"
+                        : "button button--destructive"
+                    }
+                    onClick={() =>
+                      void submit({
+                        action: "grant",
+                        enabled: permission,
+                        confirmed: true,
+                      })
+                    }
+                  >
+                    {permission ? l.enable : l.disable}
+                  </button>
+                </div>
+              </div>
+            ) : draft ? (
               <form
                 noValidate
                 onSubmit={(e) => {
@@ -491,12 +540,10 @@ export function Manager({
                     <input
                       type="checkbox"
                       checked={catalog.plannerManagement}
-                      onChange={() =>
-                        void submit({
-                          action: "grant",
-                          enabled: !catalog.plannerManagement,
-                        })
-                      }
+                      onChange={() => {
+                        setError(undefined);
+                        setPermission(!catalog.plannerManagement);
+                      }}
                     />
                     {l.grant}
                   </label>

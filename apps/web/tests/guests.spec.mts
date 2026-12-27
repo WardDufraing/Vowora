@@ -1191,3 +1191,124 @@ test("every removal preview matches the saved group, quantities and people", asy
     });
   });
 });
+
+test("grant and revoke require current event part review and explicit confirmation", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path, partner, api } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const toggle = page.getByRole("checkbox", { name: /Allow planners/ });
+    const dialog = page.getByRole("dialog");
+    const writes: unknown[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/guests/labels") && r.method() === "POST")
+        writes.push(r.postDataJSON());
+    });
+    await change(0, { action: "create", type: "attendance", name: "Brunch" });
+    await page.goto(path);
+    for (const enabled of [true, false]) {
+      const title = enabled ? "Grant planner access" : "Revoke planner access";
+      const before = (await read()).catalog;
+      expect(before.plannerManagement).toBe(!enabled);
+      const unconfirmed = await partner.request.post(api + "/labels", {
+        headers: { origin: base },
+        data: {
+          expectedVersion: before.version,
+          change: { action: "grant", enabled },
+        },
+      });
+      expect(unconfirmed.status()).toBe(400);
+      await button("Manage labels").click();
+      const count = writes.length;
+      await toggle.click();
+      await expect(dialog).toHaveAccessibleName(title);
+      await expect(dialog).toHaveAccessibleDescription(
+        enabled
+          ? /will be able to create, rename and delete/
+          : /will lose permission to create, rename and delete/,
+      );
+      await expect(dialog).toContainText("Dinner");
+      await expect(dialog).toContainText("Brunch");
+      await button("Cancel").click();
+      await expect(toggle).toBeChecked({ checked: !enabled });
+      expect(writes).toHaveLength(count);
+      expect((await read()).catalog).toEqual(before);
+      await toggle.click();
+      if (!enabled) {
+        await change(before.version, {
+          action: "create",
+          type: "attendance",
+          name: "Tea",
+        });
+        await button(title).click();
+        await expect(page.getByRole("alert")).toContainText("changed");
+        await expect(button(title)).toHaveCount(0);
+        await expect(toggle).toBeChecked();
+        expect((await read()).catalog.plannerManagement).toBe(true);
+        await toggle.click();
+        await expect(dialog).toContainText("Tea");
+      }
+      const expectedVersion = (await read()).catalog.version;
+      await button(title).click();
+      await expect(dialog).toHaveCount(0);
+      expect(writes.at(-1)).toEqual({
+        expectedVersion,
+        change: { action: "grant", enabled, confirmed: true },
+      });
+      expect((await read()).catalog).toMatchObject({
+        plannerManagement: enabled,
+        version: expectedVersion + 1,
+      });
+    }
+  });
+});
+
+test("arrow and drag reorder offer undo tied to the saved catalog version", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const undo = button("Undo reorder");
+    const original = ["ceremony", "reception", "dinner", "dance"];
+    const check = async (parts: string[], version: number) => {
+      const { catalog } = await read();
+      expect(catalog.version).toBe(version);
+      expect(
+        catalog.labels.slice(0, 4).map((l: { id: string }) => l.id),
+      ).toEqual(parts);
+    };
+    await page.goto(path);
+    await button("Manage labels").click();
+    await button("Move earlier · Dinner").click();
+    await expect(undo).toBeEnabled();
+    await check(["ceremony", "dinner", "reception", "dance"], 1);
+    await undo.click();
+    await expect(
+      page.getByText("Previous event order restored."),
+    ).toBeVisible();
+    await expect(undo).toHaveCount(0);
+    await check(original, 2);
+    await button("Manage labels").click();
+    const part = (name: string) =>
+      page
+        .getByRole("listitem")
+        .filter({ has: button("Move earlier · " + name) });
+    await part("Dance Party").dragTo(part("Ceremony"));
+    await expect(undo).toBeEnabled();
+    await check(["dance", "ceremony", "reception", "dinner"], 3);
+    const concurrent = ["dinner", "reception", "dance", "ceremony"];
+    await change(3, { action: "order", parts: concurrent });
+    await undo.click();
+    await expect(
+      page.locator(".guest-directory").getByRole("alert"),
+    ).toContainText("can no longer be restored");
+    await expect(undo).toHaveCount(0);
+    await check(concurrent, 4);
+  });
+});
