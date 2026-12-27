@@ -1122,3 +1122,72 @@ test("partner hiding and deleting labels cannot leave stale assignments on a new
     });
   });
 });
+
+test("every removal preview matches the saved group, quantities and people", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner, api, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "attendance", name: "Brunch" });
+    await change(1, { action: "create", type: "dietary", name: "Nut allergy" });
+    await change(2, { action: "create", type: "general", name: "Relatives" });
+    const [brunch, allergy, relatives] = (await read()).catalog.labels.slice(
+      -3,
+    );
+    const person = {
+      id: randomUUID(),
+      number: 1,
+      age: "adult",
+      name: "Synthetic adult",
+      labels: [allergy.id, relatives.id, "vegan"],
+    };
+    const details = {
+      labels: ["ceremony", "reception", "dance", brunch.id, relatives.id],
+      dietary: [
+        { id: allergy.id, count: 2 },
+        { id: "vegan", count: 1 },
+      ],
+      people: [person],
+    };
+    const created = await partner.request.post(api, {
+      headers: { origin: base },
+      data: { ...initial, details, catalogVersion: 3, requestId: randomUUID() },
+    });
+    expect(created.status()).toBe(201);
+    await page.goto(path);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const row = page.getByRole("rowheader").locator(".guest-summary");
+    const preview = page.getByRole("dialog").locator(".guest-summary");
+    await expect(row).not.toContainText("Full event");
+    await expect(row).toContainText("Nut allergy × 2");
+    for (const label of [brunch, allergy, relatives]) {
+      await expect(row).toContainText(label.name);
+      await button("Manage labels").click();
+      await button("Delete label · " + label.name).click();
+      await expect(preview).toContainText("Synthetic adult");
+      await expect(preview).not.toContainText("Unknown label");
+      await expect(preview).not.toContainText(label.name);
+      await expect(preview).not.toContainText(label.id);
+      if (label.type === "attendance") {
+        await expect(preview).not.toContainText("Full event");
+        await expect(preview).not.toContainText("Dinner");
+        await page.getByRole("checkbox", { name: /Dinner/ }).check();
+        await expect(preview).toContainText("Dinner");
+      }
+      await expect(preview).toContainText("Full event");
+      await expect(preview).toContainText("Vegan × 1");
+      const projected = await preview.textContent();
+      await button("Confirm deletion").click();
+      await expect(row).toHaveText(projected!);
+      const saved = (await read()).items[0].details;
+      expect(JSON.stringify(saved)).not.toContain(label.id);
+    }
+    expect((await read()).items[0].details).toEqual({
+      labels: ["ceremony", "reception", "dance", "dinner"],
+      dietary: [{ id: "vegan", count: 1 }],
+      people: [{ ...person, labels: ["vegan"] }],
+    });
+  });
+});

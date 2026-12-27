@@ -6,6 +6,7 @@ import {
   guestDetailsSchema,
   guestLabelCommandSchema,
   validDietaryCounts,
+  removeGuestLabelAssignments,
 } from "./guest-labels.js";
 
 it("requires every active part and at least one for Full event", () => {
@@ -78,4 +79,35 @@ it("accepts explicit zero without creating assignments, rejects invalid counts, 
     expect(
       guestLabelCommandSchema.safeParse({ expectedVersion: 0, change }).success,
     ).toBe(false);
+});
+
+it("projects removals without changing the source preview or duplicating replacements", () => {
+  const details = emptyGuestDetails();
+  details.labels = ["brunch", "ceremony", "family"];
+  details.dietary = [
+    { id: "nuts", count: 2 },
+    { id: "vegan", count: 1 },
+  ];
+  details.people = [
+    {
+      age: "adult",
+      number: 1,
+      id: crypto.randomUUID(),
+      name: null,
+      labels: ["family", "nuts", "vegan"],
+    },
+  ];
+  const original = structuredClone(details);
+  const attendance = removeGuestLabelAssignments(details, "brunch", [
+    "ceremony",
+    "dinner",
+  ]);
+  expect(attendance.labels).toEqual(["ceremony", "family", "dinner"]);
+  const dietary = removeGuestLabelAssignments(attendance, "nuts", []);
+  expect(dietary.dietary).toEqual([{ id: "vegan", count: 1 }]);
+  expect(dietary.people[0].labels).toEqual(["family", "vegan"]);
+  const general = removeGuestLabelAssignments(dietary, "family", []);
+  expect(general.labels).toEqual(["ceremony", "dinner"]);
+  expect(general.people[0].labels).toEqual(["vegan"]);
+  expect(details).toEqual(original);
 });

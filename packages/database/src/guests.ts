@@ -4,6 +4,7 @@ import { and, eq, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
   guestLabelCommandSchema,
+  removeGuestLabelAssignments,
   type GuestLabelCommand,
   type GuestLabelResult,
   createGuestGroupSchema,
@@ -47,7 +48,6 @@ import {
   labelFilter,
   checkAssignments,
   changeCatalog,
-  removeAssignments,
 } from "./guest-labels.js";
 export { GuestGroupError };
 
@@ -517,7 +517,7 @@ export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
       )
         throw new GuestGroupError("assigned");
       for (const row of affected) {
-        const details = removeAssignments(
+        const details = removeGuestLabelAssignments(
           row.details!,
           change.id,
           change.replacements,

@@ -184,16 +184,3 @@ export function changeCatalog(catalog: Catalog, change: Change) {
     return label;
   }
 }
-
-export function removeAssignments(
-  details: GuestDetails,
-  id: string,
-  replacements: string[],
-): GuestDetails {
-  const without = (ids: string[]) => ids.filter((v) => v !== id);
-  return {
-    labels: [...new Set([...without(details.labels), ...replacements])],
-    dietary: details.dietary.filter((d) => d.id !== id),
-    people: details.people.map((p) => ({ ...p, labels: without(p.labels) })),
-  };
-}

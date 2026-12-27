@@ -104,6 +104,21 @@ export function validDietaryCounts(
   );
 }
 
+// DEC-768. Preview the same assignment changes that the server applies
+// after validating the replacements and the affected group versions.
+export function removeGuestLabelAssignments(
+  details: GuestDetails,
+  id: string,
+  replacements: string[],
+): GuestDetails {
+  const without = (ids: string[]) => ids.filter((v) => v !== id);
+  return {
+    labels: [...new Set([...without(details.labels), ...replacements])],
+    dietary: details.dietary.filter((d) => d.id !== id),
+    people: details.people.map((p) => ({ ...p, labels: without(p.labels) })),
+  };
+}
+
 export function fullEvent(details: GuestDetails, labels: GuestLabel[]) {
   const active = labels.filter((l) => l.type === "attendance" && !l.hidden);
   return (

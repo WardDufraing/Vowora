@@ -5,6 +5,7 @@ import {
   guestLabelColors,
   guestLabelTypes,
   guestLabelCommandSchema,
+  removeGuestLabelAssignments,
   guestLabelResponseSchema,
   type GuestCatalog,
   type GuestLabel,
@@ -450,15 +451,11 @@ export function Manager({
                                 ),
                               }}
                               locale={locale}
-                              details={{
-                                ...details,
-                                labels: [
-                                  ...new Set([
-                                    ...details.labels,
-                                    ...removal.parts,
-                                  ]),
-                                ],
-                              }}
+                              details={removeGuestLabelAssignments(
+                                details,
+                                removal.label.id,
+                                removal.parts,
+                              )}
                             />
                           </li>
                         ),
