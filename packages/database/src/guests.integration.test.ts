@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import pg from "pg";
+import { emptyGuestDetails, type GuestLabelCommand } from "@vowora/contracts";
 import { eq } from "drizzle-orm";
 import { describe, it, expect } from "vitest";
 import { authorizeWeddingServerOperation } from "@vowora/domain";
@@ -8,6 +9,7 @@ import { createTestDatabase, withIsolatedTestSchema } from "./migrations.js";
 import * as tables from "./schema.js";
 import { seed, assignPlanner } from "./test/wedding-members.js";
 import {
+  manageGuestLabels,
   GuestAuthorizationState,
   listGuestGroups,
   createGuestGroup,
@@ -293,6 +295,323 @@ describe("guest groups", () => {
           });
           expect(await db.select().from(tables.guestActivity)).toHaveLength(2);
           expect(await db.select().from(tables.outboxEvents)).toHaveLength(2);
+        } finally {
+          await other.end();
+        }
+      },
+    );
+  });
+});
+describe("guest labels", () => {
+  it("tracks overlapping quantities, individual matches, gaps and hidden labels across pages without changing headcounts", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const op = (id?: string) => authorize(db, actor.partner, weddingId, id);
+      const manage = async (
+        expectedVersion: number,
+        change: GuestLabelCommand["change"],
+      ) => manageGuestLabels(db, await op(), { expectedVersion, change });
+      const list = (labels: string[] = []) =>
+        listGuestGroups(db, {
+          actorId: actor.partner,
+          weddingId,
+          labels,
+          limit: 1,
+        });
+      await manage(0, {
+        action: "create",
+        type: "general",
+        name: "Private VIP",
+      });
+      const vip = (await list()).catalog.labels.at(-1)!.id;
+      const details = emptyGuestDetails();
+      const person = (number: number) => ({
+        age: "adult" as const,
+        number,
+        name: null,
+        id: randomUUID(),
+        labels: ["vegan", vip],
+      });
+      details.people = [person(1), person(2)];
+      details.dietary = [
+        { id: "vegan", count: 2 },
+        { id: "vegetarian", count: 2 },
+      ];
+      details.labels = ["dinner", vip];
+      const body = { ...input(), adults: 2, children: 0, details };
+      const group = await createGuestGroup(db, await op(), body);
+      await createGuestGroup(db, await op(), { ...input(), name: "A" });
+      await manage(1, { action: "hide", id: "vegan", hidden: true });
+      expect((await list()).items[0].name).toBe("A");
+      const filtered = await list([vip, "vegan", "reception", "dinner"]);
+      expect(filtered.items).toEqual([group]);
+      expect(filtered.catalog.assigned).toContain("vegan");
+      expect(filtered.totals.listed.total).toBe(8);
+      expect((await list([vip, "reception"])).items).toHaveLength(0);
+      expect(await createGuestGroup(db, await op(), body)).toEqual(group);
+      await expect(
+        createGuestGroup(db, await op(), { ...body, requestId: randomUUID() }),
+      ).rejects.toMatchObject({ reason: "invalid_labels" });
+      const edit = async (
+        expectedVersion: number,
+        patch: Partial<typeof fields> & { details?: typeof details },
+      ) =>
+        updateGuestGroup(db, await op(group.id), group.id, {
+          ...fields,
+          adults: 2,
+          children: 0,
+          expectedVersion,
+          ...patch,
+        });
+      for (const patch of [
+        { adults: 1 },
+        { details: { ...details, dietary: [] } },
+        { details: { ...details, people: [person(1)] } },
+        { details: { ...details, labels: ["vegan"] } },
+        {
+          details: {
+            ...details,
+            people: [{ ...person(1), labels: ["dinner"] }],
+          },
+        },
+      ]) {
+        await expect(edit(1, patch)).rejects.toMatchObject({
+          reason: "invalid_labels",
+        });
+      }
+      const named = {
+        ...details,
+        people: [{ ...details.people[1], name: "Private person" }],
+      };
+      const updated = await edit(1, { details: named, confirmed: true });
+      expect(updated.details?.people[0]).toMatchObject({
+        number: 2,
+        labels: ["vegan", vip],
+        name: "Private person",
+      });
+      await expect(
+        edit(2, {
+          details: { ...named, people: [{ ...named.people[0], number: 1 }] },
+        }),
+      ).rejects.toMatchObject({ reason: "invalid_labels" });
+      await expect(
+        manage(2, { action: "preview", id: "vegan" }),
+      ).rejects.toMatchObject({ reason: "invalid_labels" });
+      const { removal } = await manage(2, { action: "preview", id: vip });
+      await manage(2, {
+        action: "delete",
+        id: vip,
+        confirmed: true,
+        preview: removal!.preview,
+        replacements: [],
+      });
+      expect((await list(["vegan"])).items[0]).toMatchObject({
+        version: 3,
+        details: { labels: ["dinner"], people: [{ labels: ["vegan"] }] },
+      });
+      await edit(3, { details: emptyGuestDetails() });
+      expect((await list()).catalog.assigned).not.toContain("vegan");
+      await manage(3, { action: "hide", id: "vegan", hidden: false });
+      await expect(edit(4, { details })).rejects.toMatchObject({
+        reason: "invalid_labels",
+      });
+      await edit(4, {
+        details: { ...emptyGuestDetails(), dietary: details.dietary },
+      });
+      for (const rows of [
+        await db.select().from(tables.auditEvents),
+        await db.select().from(tables.outboxEvents),
+      ])
+        expect(JSON.stringify(rows)).not.toMatch(/Private|vegan|vegetarian/);
+      const history = await db
+        .select()
+        .from(tables.guestActivity)
+        .where(eq(tables.guestActivity.groupId, group.id))
+        .orderBy(tables.guestActivity.version);
+      expect(history[2]).toMatchObject({
+        actorId: actor.partner,
+        previous: { details: named },
+        current: { details: { labels: ["dinner"] } },
+      });
+    });
+  });
+  it("scopes planner management to the authorized wedding, guest edit access and current couple grant", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      const { planner, accessId } = await assignPlanner(
+        db,
+        "guests",
+        actor.partner,
+        weddingId,
+      );
+      const op = (user: string) => authorize(db, user, weddingId);
+      const create = {
+        action: "create",
+        name: "Afterparty",
+        type: "attendance",
+      } as const;
+      const manage = async (
+        user: string,
+        expectedVersion: number,
+        change: GuestLabelCommand["change"],
+      ) => manageGuestLabels(db, await op(user), { expectedVersion, change });
+      await expect(manage(planner, 0, create)).rejects.toMatchObject({
+        reason: "denied",
+      });
+      await expect(
+        manage(planner, 0, { action: "grant", enabled: true }),
+      ).rejects.toMatchObject({ reason: "denied" });
+      await manage(planner, 0, { ...create, type: "dietary" });
+      await manage(actor.partner, 1, { action: "grant", enabled: true });
+      await manage(planner, 2, create);
+      const list = () =>
+        listGuestGroups(db, { actorId: planner, weddingId, limit: 1 });
+      const { catalog } = await list();
+      const part = catalog.labels.at(-1)!.id;
+      expect(catalog.canManageParts).toBe(true);
+      const foreign = () => authorize(db, actor.outsider, foreignWeddingId);
+      await expect(
+        manageGuestLabels(db, await foreign(), {
+          expectedVersion: 0,
+          change: { action: "rename", id: part, name: "Foreign" },
+        }),
+      ).rejects.toMatchObject({ reason: "invalid_labels" });
+      await expect(
+        createGuestGroup(db, await foreign(), {
+          ...input(),
+          details: { ...emptyGuestDetails(), labels: [part] },
+        }),
+      ).rejects.toMatchObject({ reason: "invalid_labels" });
+      await expect(manage(actor.outsider, 3, create)).rejects.toThrow();
+      await manage(planner, 3, { action: "hide", id: part, hidden: true });
+      const stale = await op(planner);
+      await manage(actor.partner, 4, { action: "grant", enabled: false });
+      await expect(
+        manageGuestLabels(db, stale, {
+          expectedVersion: 5,
+          change: { action: "hide", id: part, hidden: false },
+        }),
+      ).rejects.toMatchObject({ reason: "denied" });
+      const revoked = await op(planner);
+      await db
+        .update(tables.weddingOrganizationAccesses)
+        .set({
+          status: "revoked",
+          revokedAt: new Date(),
+          revokedByActorId: actor.partner,
+        })
+        .where(eq(tables.weddingOrganizationAccesses.id, accessId));
+      await expect(
+        manageGuestLabels(db, revoked, {
+          expectedVersion: 5,
+          change: { action: "color", id: "dinner", color: "#222222" },
+        }),
+      ).rejects.toThrow();
+      await expect(list()).rejects.toThrow();
+    });
+  });
+  it("serializes hide versus assignment and refuses an outdated removal preview before atomic bulk reassignment", async () => {
+    await withIsolatedTestSchema(
+      config,
+      randomUUID(),
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client);
+        const { actor, weddingId } = await seed(db);
+        const other = new pg.Client({
+          connectionString: config.connectionString,
+          options: `-c search_path=${schemaName},public`,
+        });
+        await other.connect();
+        try {
+          const second = createTestDatabase(other);
+          const op = (d: DB = db) => authorize(d, actor.partner, weddingId);
+          const list = () =>
+            listGuestGroups(db, {
+              actorId: actor.partner,
+              weddingId,
+              limit: 10,
+            });
+          const manage = async (
+            expectedVersion: number,
+            change: GuestLabelCommand["change"],
+          ) => manageGuestLabels(db, await op(), { expectedVersion, change });
+          const body = {
+            ...input(),
+            details: { ...emptyGuestDetails(), labels: ["dinner"] },
+          };
+          const race = await Promise.allSettled([
+            manage(0, { action: "hide", id: "dinner", hidden: true }),
+            createGuestGroup(second, await op(second), body),
+          ]);
+          expect(race.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+          const result = await list();
+          if (result.catalog.version)
+            await manage(1, { action: "hide", id: "dinner", hidden: false });
+          else
+            await expect(
+              manage(0, { action: "hide", id: "dinner", hidden: true }),
+            ).rejects.toMatchObject({ reason: "assigned" });
+          const version = (await list()).catalog.version;
+          await manage(version, {
+            action: "create",
+            type: "attendance",
+            name: "Tea",
+          });
+          const part = (await list()).catalog.labels.at(-1)!.id;
+          const assign = async (d: DB) =>
+            createGuestGroup(d, await op(d), {
+              ...input(),
+              details: { ...emptyGuestDetails(), labels: [part, "dance"] },
+            });
+          const group = await assign(db);
+          await manage(version + 1, {
+            action: "rename",
+            id: part,
+            name: "Coffee",
+          });
+          await manage(version + 2, {
+            action: "order",
+            parts: [part, "dance", "dinner", "ceremony", "reception"],
+          });
+          const ordered = await list();
+          expect(ordered.catalog.labels[0]).toMatchObject({
+            name: "Coffee",
+            id: part,
+          });
+          expect(ordered.items).toContainEqual(group);
+          const preview = async () =>
+            (await manage(version + 3, { action: "preview", id: part }))
+              .removal!;
+          const remove = (preview: string, replacements: string[]) =>
+            manage(version + 3, {
+              action: "delete",
+              confirmed: true,
+              id: part,
+              preview,
+              replacements,
+            });
+          const old = await preview();
+          await assign(second);
+          await expect(remove(old.preview, ["ceremony"])).rejects.toMatchObject(
+            { reason: "catalog_changed" },
+          );
+          const fresh = await preview();
+          expect(fresh.groups).toHaveLength(2);
+          for (const invalid of [[], [part], ["vegan"]])
+            await expect(remove(fresh.preview, invalid)).rejects.toThrow();
+          await remove(fresh.preview, ["ceremony", "dance", "reception"]);
+          const final = await list();
+          expect(final.catalog.labels.some((l) => l.id === part)).toBe(false);
+          expect(
+            final.items
+              .filter((g) => g.version === 2)
+              .map((g) => g.details?.labels),
+          ).toEqual(Array(2).fill(["dance", "ceremony", "reception"]));
+          await expect(
+            manage(version + 3, { action: "grant", enabled: true }),
+          ).rejects.toMatchObject({ reason: "catalog_changed" });
         } finally {
           await other.end();
         }

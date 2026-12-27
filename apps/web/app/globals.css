@@ -1547,3 +1547,84 @@ body:has(.app-shell) .app-preferences {
     padding: var(--space-4);
   }
 }
+
+.guest-summary {
+  font-weight: 400;
+  font-size: 0.9rem;
+  display: grid;
+  gap: var(--space-1);
+  margin-block-start: var(--space-2);
+}
+.guest-badge {
+  display: inline-flex;
+  align-items: center;
+  max-width: 100%;
+  gap: var(--space-2);
+  background: var(--muted);
+  color: var(--foreground);
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-control);
+  margin: var(--space-1) var(--space-1) 0 0;
+}
+.guest-badge > span:first-child {
+  flex: 0 0 0.75rem;
+  height: 0.75rem;
+  border-radius: 50%;
+  border: 1px solid var(--control-border);
+}
+.guest-options {
+  display: flex;
+  gap: var(--space-3);
+  flex-wrap: wrap;
+}
+.guest-filter input[type="checkbox"] {
+  width: 1.25rem;
+  min-height: 1.25rem;
+}
+.guest-filter,
+.guest-details {
+  margin-block: var(--space-3);
+}
+.guest-filter summary,
+.guest-details summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  padding-block: var(--space-2);
+  font-weight: 600;
+}
+.guest-editor fieldset,
+.guest-filter fieldset {
+  min-width: 0;
+  margin: 0 0 var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.guest-editor .guest-controls {
+  padding: 0;
+  border: 0;
+}
+.guest-manager ul {
+  list-style: none;
+  padding-inline-start: 0;
+}
+.guest-manager li {
+  border-block-end: 1px solid var(--border);
+  padding-block: var(--space-3);
+}
+.guest-manager li[draggable="true"] {
+  cursor: grab;
+}
+.guest-manager li .button-row {
+  margin-block-start: var(--space-2);
+}
+.guest-manager li button {
+  background: var(--muted);
+  color: var(--foreground);
+}
+.guest-manager input[type="color"] {
+  padding: var(--space-1);
+}
+.guest-editor .button-row {
+  flex-wrap: wrap;
+}

@@ -3,6 +3,8 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
 import {
   guestFieldsSchema,
+  validDietaryCounts,
+  type GuestCatalog,
   guestGroupResponseSchema,
   type GuestGroup,
   type GuestFields,
@@ -16,8 +18,16 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 
+import { labelMessages } from "../../../../lib/guest-label-messages";
+import { DetailEditor, Summary } from "./labels";
+
+// Both values cross the same strict schema before conflict comparison.
+function equal(a: unknown, b: unknown) {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
 const inputs = ["name", "adults", "children"] as const;
-const fields = [...inputs, "confirmed"] as const;
+const fields = [...inputs, "confirmed", "details"] as const;
 type Field = (typeof inputs)[number];
 type SaveCycle = {
   // Only these fields could have changed in a lost PATCH at this version.
@@ -32,6 +42,7 @@ function draftFor(group?: GuestFields) {
     adults: group ? String(group.adults) : "",
     children: group ? String(group.children) : "",
     confirmed: group?.confirmed ?? false,
+    details: group?.details,
   };
 }
 const count = (value: string) => (/^\d+$/.test(value) ? Number(value) : NaN);
@@ -51,18 +62,20 @@ function reconcile(
       merged[field] = current[field];
       return;
     }
-    if (current[field] === draft[field]) return;
+    if (equal(current[field], draft[field])) return;
     // Two writes can hide a reversal. Our PATCH may have committed and
     // another member may have restored the field to its opening value.
     const possibleReversal =
       current.version > original.version + 1 && cycle.submitted.has(field);
-    if (current[field] !== original[field] || possibleReversal) conflict = true;
+    if (!equal(current[field], original[field]) || possibleReversal)
+      conflict = true;
   }
   for (const key of fields) reconcileField(key);
   return { conflict, merged };
 }
 
 export function GuestEditor({
+  catalog,
   api,
   tag,
   group,
@@ -70,6 +83,7 @@ export function GuestEditor({
   onClose,
   restoreFocus,
 }: {
+  catalog?: GuestCatalog;
   api: string;
   tag: string;
   group: GuestGroup | undefined;
@@ -77,6 +91,7 @@ export function GuestEditor({
   onClose: (outcome: "cancel" | "saved" | "refresh" | "denied") => void;
   restoreFocus: () => void;
 }) {
+  const labels = labelMessages[locale];
   const l = guestMessages[locale],
     m = weddingMessages(locale);
   const guard = useWorkspaceNavigationGuard();
@@ -88,7 +103,13 @@ export function GuestEditor({
   const [discard, setDiscard] = useState(false);
   const [invalid, setInvalid] = useState<Field[]>([]);
   const [failure, setFailure] = useState<
-    "saveError" | "offline" | "conflict" | "duplicate" | null
+    | "saveError"
+    | "offline"
+    | "conflict"
+    | "duplicate"
+    | "invalid"
+    | "changed"
+    | null
   >(null);
   const lock = useRef(false);
   const saveCycle = useRef<SaveCycle | null>(null);
@@ -139,7 +160,7 @@ export function GuestEditor({
     guard?.setDirty(true);
     setDiscard(false);
     // An edit to a pending offline draft must not cancel the promised retry.
-    if (failure === "saveError") setFailure(null);
+    if (failure === "saveError" || failure === "invalid") setFailure(null);
     setInvalid(invalid.filter((field) => field !== key));
   }
   function close() {
@@ -163,6 +184,27 @@ export function GuestEditor({
       adults: count(draft.adults),
       children: count(draft.children),
     });
+    function detailsValid(value: GuestFields) {
+      return (
+        !value.details ||
+        !catalog ||
+        validDietaryCounts(
+          value.details,
+          value.adults + value.children,
+          catalog.labels.filter((v) => v.type === "dietary").map((v) => v.id),
+        )
+      );
+    }
+    if (
+      (!parsed.success &&
+        parsed.error.issues.every((i) => i.path[0] === "details")) ||
+      (parsed.success && !detailsValid(parsed.data))
+    ) {
+      document.getElementById("guest-details")?.setAttribute("open", "");
+      setFailure("invalid");
+      if (!navigate) guard?.setFormSaving(false);
+      return feedback;
+    }
     if (!parsed.success) {
       const errors = inputs.filter((key) =>
         parsed.error.issues.some((issue) => issue.path[0] === key),
@@ -196,7 +238,7 @@ export function GuestEditor({
     });
     if (original) {
       for (const key of fields)
-        if (values[key] !== original[key]) cycle.pending.add(key);
+        if (!equal(values[key], original[key])) cycle.pending.add(key);
     }
     let writing = false;
     try {
@@ -212,6 +254,11 @@ export function GuestEditor({
           ),
         });
         if (response.status === 401 || response.status === 403) return deny();
+        if (response.status === 400) {
+          directoryStale.current = true;
+          setFailure("changed");
+          return feedback;
+        }
         if (response.status === 409) {
           writing = false;
           directoryStale.current = true;
@@ -235,7 +282,7 @@ export function GuestEditor({
           cycle.submitted.clear();
           setSource(current);
           setDraft(draftFor(merged));
-          if (conflict || attempt > 0) {
+          if (conflict || attempt > 0 || !detailsValid(merged)) {
             setFailure("conflict");
             return feedback;
           }
@@ -253,7 +300,7 @@ export function GuestEditor({
       directoryStale.current = true;
       if (original && writing) {
         for (const key of fields)
-          if (values[key] !== original[key]) cycle.submitted.add(key);
+          if (!equal(values[key], original[key])) cycle.submitted.add(key);
       }
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
@@ -339,6 +386,16 @@ export function GuestEditor({
               />
               {l.confirm}
             </label>
+            {catalog && (
+              <DetailEditor
+                catalog={catalog}
+                details={draft.details}
+                before={source?.details}
+                locale={locale}
+                pending={pending}
+                change={(d) => change("details", d)}
+              />
+            )}
             {(failure || discard) && (
               <div
                 id="guest-save-feedback"
@@ -346,7 +403,17 @@ export function GuestEditor({
                 tabIndex={-1}
                 role="alert"
               >
-                {discard ? <p>{l.unsaved}</p> : failure && <p>{l[failure]}</p>}
+                {discard ? (
+                  <p>{l.unsaved}</p>
+                ) : (
+                  failure && (
+                    <p>
+                      {failure === "invalid" || failure === "changed"
+                        ? labels[failure]
+                        : l[failure]}
+                    </p>
+                  )
+                )}
                 {!discard && failure === "conflict" && source && (
                   <>
                     <p>
@@ -354,6 +421,13 @@ export function GuestEditor({
                       {source.children} ·{" "}
                       {source.confirmed ? l.confirmed : l.unconfirmed}
                     </p>
+                    {catalog && (
+                      <Summary
+                        details={source.details}
+                        locale={locale}
+                        catalog={catalog}
+                      />
+                    )}
                     <button
                       type="button"
                       onClick={() => {

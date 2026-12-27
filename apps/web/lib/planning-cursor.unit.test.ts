@@ -108,6 +108,7 @@ it("binds a versioned guest anchor to the actor, wedding and requested page size
     guestCursors(secret, "other", weddingId, 25),
     guestCursors(secret, actorId, afterId, 25),
     guestCursors(secret, actorId, weddingId, 26),
+    guestCursors(secret, actorId, weddingId, 25, ["vegan"]),
   ])
     expect(() => other.decode(token)).toThrow(PlanningCursorError);
 });

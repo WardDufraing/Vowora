@@ -14,17 +14,15 @@ export const guestFieldsSchema = z.strictObject({
   adults: quantity,
   children: quantity,
   confirmed: z.boolean(),
+  details: guestDetailsSchema.optional(),
 });
 export const createGuestGroupSchema = guestFieldsSchema.extend({
-  details: guestDetailsSchema.optional(),
   requestId: z.uuid(),
 });
 export const updateGuestGroupSchema = guestFieldsSchema.extend({
-  details: guestDetailsSchema.optional(),
   expectedVersion: z.int32().positive(),
 });
 export const guestGroupSchema = guestFieldsSchema.extend({
-  details: guestDetailsSchema.optional(),
   id: z.uuidv7(),
   version: z.int32().positive(),
 });

@@ -1,3 +1,5 @@
+import { defaultGuestLabels } from "@vowora/contracts";
+import { labelMessages } from "../../../../lib/guest-label-messages";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { guestMessages } from "../../../../lib/guest-messages";
@@ -20,6 +22,14 @@ const group = {
 const meta = { correlationId: weddingId };
 const zero = { adults: 0, children: 0, total: 0 };
 const data = {
+  catalog: {
+    labels: [],
+    version: 0,
+    plannerManagement: false,
+    canManageParts: false,
+    canGrant: false,
+    assigned: [],
+  },
   items: [],
   editable: false,
   totals: { confirmed: zero, unconfirmed: zero, listed: zero },
@@ -423,4 +433,71 @@ it("does not count a name already matched before the lost PATCH as changed by th
     children: 1,
     expectedVersion: 4,
   });
+});
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "shows ordered, localized parts and the separate hidden filter in %s",
+  async (locale) => {
+    const l = labelMessages[locale];
+    const labels = defaultGuestLabels();
+    labels[4].hidden = true;
+    labels[5].hidden = true;
+    const catalog = { ...data.catalog, labels, assigned: ["vegan"] };
+    const details = {
+      labels: ["dinner", "ceremony"],
+      people: [],
+      dietary: [{ id: "vegan", count: 1 }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          data: { ...data, catalog, items: [{ ...group, details }] },
+          meta,
+        }),
+      ),
+    );
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    const summary = await screen.findByRole("rowheader");
+    expect(summary.textContent!.indexOf(l.ceremony)).toBeLessThan(
+      summary.textContent!.indexOf(l.dinner),
+    );
+    expect(summary).toHaveTextContent(l.vegan);
+    expect(summary).not.toHaveTextContent(l.full);
+    fireEvent.click(screen.getByText(l.filter));
+    const section = screen.getByRole("group", { name: l.hidden });
+    expect(section).toHaveTextContent(l.vegan);
+    expect(section).not.toHaveTextContent(l.vegetarian);
+    expect(screen.queryByText(l.manage)).not.toBeInTheDocument();
+  },
+);
+
+it("keeps overlapping attendance edits for review and shows the latest saved parts", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const details = { labels: ["reception"], people: [], dietary: [] };
+  const saved = { ...group, version: 2, details };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: saved, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={group}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  const dinner = screen.getByRole("checkbox", { name: /Dinner/ });
+  fireEvent.click(dinner);
+  fireEvent.click(screen.getByText("Save group"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Reception");
+  expect(dinner).toBeChecked();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(dinner).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: /Reception/ })).toBeChecked();
 });

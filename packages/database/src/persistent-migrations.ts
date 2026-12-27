@@ -1206,7 +1206,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 37) {
+  if (allApplicationTables.length !== 38) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

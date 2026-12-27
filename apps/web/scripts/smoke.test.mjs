@@ -221,6 +221,8 @@ test(
         "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts",
         "/api/v1/weddings/{weddingId}/vendors/{vendorId}/contacts/{contactId}",
         "/api/v1/weddings/{weddingId}/guests",
+        "/api/v1/weddings/{weddingId}/guests/filter",
+        "/api/v1/weddings/{weddingId}/guests/labels",
         "/api/v1/weddings/{weddingId}/guests/{groupId}",
         "/api/v1/weddings/{weddingId}/contacts",
         "/api/v1/weddings/{weddingId}/contacts/search",

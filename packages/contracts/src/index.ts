@@ -6,6 +6,11 @@ import {
 } from "./guests.js";
 export * from "./guests.js";
 export * from "./guest-labels.js";
+import {
+  guestLabelCommandSchema,
+  guestLabelFilterSchema,
+  guestLabelResultSchema,
+} from "./guest-labels.js";
 import { z } from "zod";
 import {
   archiveContactSchema,
@@ -804,6 +809,10 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const guestLabelResponseSchema = z.strictObject({
+  data: guestLabelResultSchema,
+  meta: responseMetadataSchema,
+});
 export const guestGroupResponseSchema = z.strictObject({
   data: guestGroupSchema,
   meta: responseMetadataSchema,
@@ -843,6 +852,7 @@ function guestWrite(
   operationId: string,
   request: string,
   status: "200" | "201",
+  response = "GuestGroupResponse",
 ) {
   return {
     operationId,
@@ -858,10 +868,10 @@ function guestWrite(
       ...guestErrors,
       "409": problemResponse("Guest group changed or request reused."),
       [status]: {
-        description: "Saved guest group.",
+        description: "Guest operation result.",
         content: {
           "application/json": {
-            schema: { $ref: "#/components/schemas/GuestGroupResponse" },
+            schema: { $ref: "#/components/schemas/" + response },
           },
         },
       },
@@ -2544,6 +2554,48 @@ export const openApiDocument = {
       },
       post: guestWrite("createGuestGroup", "CreateGuestGroup", "201"),
     },
+    "/api/v1/weddings/{weddingId}/guests/filter": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+        {
+          name: "limit",
+          in: "query",
+          schema: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+        },
+        {
+          name: "cursor",
+          in: "query",
+          schema: { type: "string", minLength: 1, maxLength: 2048 },
+        },
+      ],
+      post: guestWrite(
+        "filterGuestGroups",
+        "GuestLabelFilter",
+        "200",
+        "GuestCollectionResponse",
+      ),
+    },
+    "/api/v1/weddings/{weddingId}/guests/labels": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      post: guestWrite(
+        "manageGuestLabels",
+        "GuestLabelCommand",
+        "200",
+        "GuestLabelResponse",
+      ),
+    },
     "/api/v1/weddings/{weddingId}/guests/{groupId}": {
       parameters: ["weddingId", "groupId"].map((name) => ({
         name,
@@ -3070,6 +3122,11 @@ export const openApiDocument = {
           meta: responseMetadataSchema,
         }),
       ),
+      GuestLabelCommand: z.toJSONSchema(guestLabelCommandSchema, {
+        io: "input",
+      }),
+      GuestLabelFilter: z.toJSONSchema(guestLabelFilterSchema, { io: "input" }),
+      GuestLabelResponse: z.toJSONSchema(guestLabelResponseSchema),
       CreateGuestGroup: z.toJSONSchema(createGuestGroupSchema, { io: "input" }),
       UpdateGuestGroup: z.toJSONSchema(updateGuestGroupSchema, { io: "input" }),
       GuestGroupResponse: z.toJSONSchema(guestGroupResponseSchema),

@@ -767,3 +767,119 @@ for (const method of ["PATCH", "POST"] as const) {
     },
   );
 }
+
+test("mobile event parts, individual labels, hidden filters and guided removal", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  await withDirectory(browser, async ({ page, api, path, partner }) => {
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const manage = () => button("Manage labels").click();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(path);
+    await manage();
+    await button("Add label · Event Attendance").click();
+    await page.getByLabel("Label name").fill("Brunch");
+    await button("Save").click();
+    await expect(page.getByText("Labels updated.")).toBeVisible();
+    await manage();
+    await button("Move earlier · Brunch").click();
+    await button("Add group").click();
+    await page.getByRole("textbox", { name: "Group name" }).fill("Household");
+    await page.getByRole("textbox", { name: "Adults" }).fill("2");
+    await page.getByRole("textbox", { name: "Children" }).fill("0");
+    await page.getByText("Attendance, labels and people").click();
+    const dialog = page.getByRole("dialog");
+    const parts = dialog.getByRole("group", {
+      name: "Event Attendance",
+      exact: true,
+    });
+    const choices = parts.getByRole("checkbox");
+    await expect(choices).toHaveCount(5);
+    await expect(choices.nth(3)).toHaveAccessibleName(/Brunch/);
+    for (const choice of await choices.all()) await choice.check();
+    await expect(parts.getByText("Full event")).toBeVisible();
+    await button("Add adult").click();
+    await button("Add adult").click();
+    const first = dialog.getByRole("group", { name: "Adult 1", exact: true });
+    const second = dialog.getByRole("group", { name: "Adult 2", exact: true });
+    await second.getByRole("checkbox", { name: /Vegan/ }).check();
+    await first.getByRole("button", { name: "Remove person" }).click();
+    await expect(second.getByRole("checkbox", { name: /Vegan/ })).toBeChecked();
+    await second.getByRole("textbox").fill("Synthetic guest");
+    const vegan = dialog.getByRole("spinbutton", { name: /Vegan/ });
+    await expect(vegan).toHaveValue("1");
+    await vegan.fill("3");
+    await button("Save group").click();
+    await expect(page.getByRole("alert")).toContainText("cannot exceed");
+    await vegan.fill("2");
+    await dialog.getByRole("spinbutton", { name: /Vegetarian/ }).fill("2");
+    await button("Save group").click();
+    const row = page.getByRole("article").filter({ hasText: "Household" });
+    await expect(row).toContainText("Full event");
+    await expect(row).toContainText("Synthetic guest");
+    await manage();
+    await button("Hide · Vegan").click();
+    await expect(row).toContainText("Vegan");
+    await page.getByText("Filter by label").click();
+    const hidden = page.getByRole("group", { name: "Hidden labels" });
+    await hidden.getByRole("checkbox", { name: /Vegan/ }).check();
+    await expect(row.locator("mark")).toHaveText("Synthetic guest");
+    expect(page.url()).not.toContain("vegan");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await button("Clear filters").click();
+    await button("Add group").click();
+    await dialog.getByText("Attendance, labels and people").click();
+    await expect(dialog.getByRole("spinbutton", { name: /Vegan/ })).toHaveCount(
+      0,
+    );
+    await button("Cancel").click();
+    await manage();
+    await button("Delete label · Brunch").click();
+    await expect(dialog).toContainText("Synthetic guest");
+    await expect(button("Confirm deletion")).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: /Ceremony/ }).check();
+    await expect(button("Confirm deletion")).toBeEnabled();
+    const data = (await (await partner.request.get(api)).json()).data;
+    const [group] = data.items;
+    expect(group.details.people[0]).toMatchObject({
+      name: "Synthetic guest",
+      number: 2,
+      labels: ["vegan"],
+    });
+    expect(
+      (
+        await partner.request.patch(api + "/" + group.id, {
+          headers: { origin: base },
+          data: {
+            name: "Changed",
+            adults: 2,
+            children: 0,
+            expectedVersion: group.version,
+            confirmed: true,
+          },
+        })
+      ).status(),
+    ).toBe(200);
+    await button("Confirm deletion").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    await button("Close").click();
+    await manage();
+    await button("Delete label · Brunch").click();
+    await expect(dialog).toContainText("Changed");
+    await dialog.getByRole("checkbox", { name: /Dinner/ }).check();
+    await button("Confirm deletion").click();
+    await expect(
+      page.getByRole("article").filter({ hasText: "Changed" }),
+    ).toContainText("Full event");
+    const result = (await (await partner.request.get(api)).json()).data;
+    expect(result.items[0].details.labels).toHaveLength(4);
+    expect(JSON.stringify(result.catalog)).not.toContain("Brunch");
+  });
+});

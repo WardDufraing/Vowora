@@ -1,0 +1,6 @@
+import { guestRequest } from "../../../../../../../lib/guest-service";
+export const dynamic = "force-dynamic";
+type Context = { params: Promise<{ weddingId: string }> };
+export async function POST(request: Request, context: Context) {
+  return guestRequest(request, await context.params, "filter");
+}
