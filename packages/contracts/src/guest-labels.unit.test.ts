@@ -4,6 +4,7 @@ import {
   emptyGuestDetails,
   fullEvent,
   guestDetailsSchema,
+  guestLabelCommandSchema,
   validDietaryCounts,
 } from "./guest-labels.js";
 
@@ -46,4 +47,35 @@ it("counts overlapping categories independently and never invents identities", (
     guestDetailsSchema.safeParse({ ...d, people: [...d.people, ...d.people] })
       .success,
   ).toBe(false);
+});
+
+it("accepts explicit zero without creating assignments, rejects invalid counts, repeated IDs and unconfirmed deletion", () => {
+  const details = emptyGuestDetails();
+  const parse = (count: number) =>
+    guestDetailsSchema.safeParse({
+      ...details,
+      dietary: [{ id: "vegan", count }],
+    });
+  expect(parse(0).data).toEqual(details);
+  for (const count of [-1, 0.5, Infinity])
+    expect(parse(count).success).toBe(false);
+  expect(
+    guestDetailsSchema.safeParse({ ...details, labels: ["dance", "dance"] })
+      .success,
+  ).toBe(false);
+  for (const change of [
+    {
+      action: "delete",
+      id: "vegan",
+      preview: "a".repeat(64),
+      confirmed: false,
+      replacements: [],
+    },
+    { action: "color", id: "vegan", color: "url(example)" },
+    { action: "order", parts: ["dinner", "dinner"] },
+    { action: "grant", enabled: true, weddingId: "other" },
+  ])
+    expect(
+      guestLabelCommandSchema.safeParse({ expectedVersion: 0, change }).success,
+    ).toBe(false);
 });

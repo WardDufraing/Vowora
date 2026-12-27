@@ -175,6 +175,8 @@ export function DetailEditor({
 }) {
   const l = labelMessages[locale];
   const { people } = details;
+  // Reserve saved identifiers while an age classification is being edited.
+  const reserved = [...people, ...(before?.people ?? [])];
   const { labels } = catalog;
   function person(index: number, patch: Partial<GuestPerson>) {
     const updated = people.map((p, i) =>
@@ -201,7 +203,7 @@ export function DetailEditor({
           age,
           id: crypto.randomUUID(),
           name: null,
-          number: nextNumber(people, age),
+          number: nextNumber(reserved, age),
           labels: [],
         },
       ],
@@ -296,7 +298,7 @@ export function DetailEditor({
                       number:
                         previous?.age === age
                           ? previous.number
-                          : nextNumber(people, age),
+                          : nextNumber(reserved, age),
                     });
                   }}
                 >

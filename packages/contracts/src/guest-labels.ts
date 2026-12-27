@@ -68,7 +68,7 @@ export const guestDetailsSchema = z
     labels: ids,
     people: z.array(person),
     dietary: z.array(
-      z.strictObject({ id: labelId, count: z.int().positive() }),
+      z.strictObject({ id: labelId, count: z.int().nonnegative() }),
     ),
   })
   .refine(
@@ -76,7 +76,12 @@ export const guestDetailsSchema = z
       new Set(people.map((p) => p.id)).size === people.length &&
       new Set(people.map((p) => p.age + p.number)).size === people.length &&
       new Set(dietary.map((d) => d.id)).size === dietary.length,
-  );
+  )
+  // Zero means no assignment. Keep it out of the filter index and preview.
+  .overwrite((details) => ({
+    ...details,
+    dietary: details.dietary.filter((d) => d.count !== 0),
+  }));
 export type GuestDetails = z.infer<typeof guestDetailsSchema>;
 export type GuestPerson = z.infer<typeof person>;
 export function emptyGuestDetails(): GuestDetails {

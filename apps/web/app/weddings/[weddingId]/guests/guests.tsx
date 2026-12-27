@@ -80,6 +80,19 @@ export function Guests({
         await response.json(),
       );
       if (controller.signal.aborted) return;
+      // A deleted label or the last removal of a hidden assignment can
+      // retire a filter while the editor is open.
+      const available = filter.filter((id) =>
+        data.catalog.labels.some(
+          (l) =>
+            l.id === id && (!l.hidden || data.catalog.assigned.includes(id)),
+        ),
+      );
+      if (available.length !== filter.length) {
+        setFilter(available);
+        setCursors([]);
+        return;
+      }
       if (!data.items.length && cursor) {
         setCursors(cursors.slice(0, -1));
         return;
