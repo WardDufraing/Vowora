@@ -75,6 +75,8 @@ const en = {
   confirm: "Confirm deletion",
   close: "Close",
   unsaved: "Save changes to this label?",
+  discardRetry:
+    "Discard the pending change? Stay to retry the save when online.",
 };
 export const labelMessages: Record<AppLocale, typeof en> = {
   en,
@@ -155,6 +157,8 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     confirm: "Verwijdering bevestigen",
     close: "Sluiten",
     unsaved: "Wijzigingen aan dit label opslaan?",
+    discardRetry:
+      "De openstaande wijziging negeren? Blijf om opnieuw op te slaan zodra je online bent.",
   },
   fr: {
     ceremony: "Cérémonie",
@@ -236,6 +240,8 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     confirm: "Confirmer la suppression",
     close: "Fermer",
     unsaved: "Enregistrer les modifications de cette étiquette ?",
+    discardRetry:
+      "Ignorer la modification en attente ? Restez pour réessayer l’enregistrement une fois en ligne.",
   },
   de: {
     ceremony: "Trauung",
@@ -317,5 +323,7 @@ export const labelMessages: Record<AppLocale, typeof en> = {
     confirm: "Löschen bestätigen",
     close: "Schließen",
     unsaved: "Änderungen an diesem Label speichern?",
+    discardRetry:
+      "Ausstehende Änderung verwerfen? Bleiben Sie, um das Speichern erneut zu versuchen, sobald Sie online sind.",
   },
 };

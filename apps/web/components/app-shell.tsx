@@ -60,7 +60,7 @@ const icons: Readonly<Record<WeddingNavigationDestinationId, LucideIcon>> = {
 interface NavigationGuardLabels {
   readonly title: string;
   readonly description: string;
-  readonly save: string;
+  readonly save: string | null;
   readonly discard: string;
   readonly stay: string;
   readonly saveFailed: string;
@@ -87,6 +87,10 @@ interface WorkspaceNavigationGuard {
 const NavigationGuardContext = createContext<WorkspaceNavigationGuard | null>(
   null,
 );
+const NavigationPromptContext = createContext(false);
+export function useNavigationPromptOpen() {
+  return useContext(NavigationPromptContext);
+}
 const defaultNavigationGuardLabels: NavigationGuardLabels = {
   title: "Unsaved changes",
   description: "Save your changes before leaving this wedding workspace?",
@@ -599,7 +603,9 @@ export function AppShell({
         </header>
 
         <main className="app-shell__main" id="main-content" tabIndex={-1}>
-          {children}
+          <NavigationPromptContext.Provider value={pendingNavigation !== null}>
+            {children}
+          </NavigationPromptContext.Provider>
         </main>
 
         <nav
@@ -646,10 +652,14 @@ export function AppShell({
               <button
                 className="button button--primary"
                 disabled={savingNavigation}
-                onClick={() => void saveAndProceed()}
+                onClick={() =>
+                  guardLabels.save === null
+                    ? setPendingNavigation(null)
+                    : void saveAndProceed()
+                }
                 type="button"
               >
-                {guardLabels.save}
+                {guardLabels.save ?? guardLabels.stay}
               </button>
               <button
                 className="button button--secondary"
@@ -663,15 +673,17 @@ export function AppShell({
               >
                 {guardLabels.discard}
               </button>
-              <Dialog.Close asChild>
-                <button
-                  className="button button--ghost"
-                  disabled={savingNavigation}
-                  type="button"
-                >
-                  {guardLabels.stay}
-                </button>
-              </Dialog.Close>
+              {guardLabels.save !== null && (
+                <Dialog.Close asChild>
+                  <button
+                    className="button button--ghost"
+                    disabled={savingNavigation}
+                    type="button"
+                  >
+                    {guardLabels.stay}
+                  </button>
+                </Dialog.Close>
+              )}
             </div>
           </Dialog.Content>
         </Dialog.Portal>

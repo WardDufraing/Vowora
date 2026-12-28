@@ -5,8 +5,10 @@ import { afterEach, expect, it, vi } from "vitest";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { GuestEditor } from "./editor";
 import { Guests } from "./guests";
+import { Manager } from "./manager";
 
 vi.mock("../../../../components/app-shell", () => ({
+  useNavigationPromptOpen: () => false,
   useWorkspaceNavigationGuard: () => null,
 }));
 afterEach(() => vi.unstubAllGlobals());
@@ -692,6 +694,57 @@ it.each(["en", "nl", "de", "fr"] as const)(
     fireEvent.click(screen.getByText(guestMessages[locale].cancel));
     expect(screen.getByRole("checkbox", { name: l.grant })).toBeChecked();
     expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["order", "delete"])(
+  "retains an offline %s through Stay and retries the original command exactly once",
+  async (action) => {
+    const labels = defaultGuestLabels();
+    labels.push({ ...labels[0], id: weddingId, name: "Tea" });
+    const catalog = {
+      ...data.catalog,
+      labels,
+      version: 4,
+      canManageParts: true,
+    };
+    const close = vi.fn();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<Manager {...props} locale="en" catalog={catalog} close={close} />);
+    if (action === "delete") {
+      const removal = { groups: [], preview: "a".repeat(64) };
+      fetch.mockResolvedValueOnce(
+        Response.json({ data: { version: 4, removal }, meta }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete label · Tea" }),
+      );
+      await screen.findByText("Confirm deletion");
+      fetch.mockClear();
+    }
+    fetch
+      .mockRejectedValueOnce(new TypeError())
+      .mockResolvedValueOnce(Response.json({ data: { version: 5 }, meta }));
+    vi.stubGlobal("navigator", { ...navigator, onLine: false });
+    const name =
+      action === "delete" ? "Confirm deletion" : "Move earlier · Dinner";
+    fireEvent.click(screen.getByRole("button", { name }));
+    await screen.findByText(/Offline/);
+    fireEvent.click(screen.getByText("Close"));
+    fireEvent.click(screen.getByText("Stay"));
+    expect(close).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    fireEvent(window, new Event("online"));
+    fireEvent(window, new Event("online"));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({
+      expectedVersion: 4,
+      change: { action },
+    });
   },
 );
 

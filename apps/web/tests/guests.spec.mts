@@ -1312,3 +1312,90 @@ test("arrow and drag reorder offer undo tied to the saved catalog version", asyn
     await check(concurrent, 4);
   });
 });
+
+for (const [leave, decision] of [
+  ["Close", "Stay"],
+  ["Escape", "Discard"],
+  ["Back", "Discard"],
+  ["Back", "Stay"],
+] as const) {
+  test(`offline revoke requires a decision on ${leave} then respects ${decision}`, async ({
+    browser,
+  }) => {
+    await withDirectory(browser, async (directory) => {
+      const { page, path } = directory;
+      const { read, change } = partnerLabels(directory);
+      const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+      const grant = { action: "grant", enabled: true, confirmed: true };
+      await change(0, grant);
+      // Enter directly so Back/Discard stays on the directory for inspection.
+      await page.evaluate((url) => location.replace(url), base + path);
+      await page.waitForURL(base + path);
+      expect(await page.evaluate(() => history.length)).toBe(1);
+      await button("Manage labels").click();
+      await page.getByRole("checkbox", { name: /Allow planners/ }).click();
+      await page.context().setOffline(true);
+      await button("Revoke planner access").click();
+      await expect(page.getByRole("alert")).toContainText("Offline");
+      const retries: unknown[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/guests/labels"))
+          retries.push(request.postDataJSON());
+      });
+      if (leave === "Back") {
+        await expect
+          .poll(() => page.evaluate(() => history.state?.voworaUnsavedGuard))
+          .toBe(true);
+        await page.goBack();
+      } else if (leave === "Escape") await page.keyboard.press("Escape");
+      else await button("Close").click();
+      await expect(button("Stay")).toBeVisible();
+      if (leave === "Back") await expect(button("Stay")).toBeFocused();
+      await expect(button("Save")).toHaveCount(0);
+      await expect(page.getByText(/Discard the pending change/)).toBeVisible();
+
+      // A reconnect must not decide for the user while the prompt is open.
+      const stale = leave === "Back" && decision === "Stay";
+      if (stale) {
+        await change(1, { action: "create", type: "attendance", name: "Tea" });
+      } else if (leave !== "Escape") {
+        await page.context().setOffline(false);
+        await page.waitForFunction(() => navigator.onLine);
+      }
+      expect((await read()).catalog.plannerManagement).toBe(true);
+      expect(retries).toHaveLength(0);
+      await button(decision).click();
+      if (decision === "Stay") {
+        if (stale) {
+          await expect(page.getByRole("alert")).toContainText("Offline");
+          await page.context().setOffline(false);
+          await expect(page.getByRole("alert")).toContainText("changed");
+          await expect(button("Revoke planner access")).toHaveCount(0);
+          await expect(page.getByRole("dialog")).toContainText("Tea");
+          await button("Close").click();
+        }
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(retries).toEqual([
+          { expectedVersion: 1, change: { ...grant, enabled: false } },
+        ]);
+        expect((await read()).catalog).toMatchObject({
+          plannerManagement: stale,
+          version: 2,
+        });
+      } else {
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await page.context().setOffline(false);
+        await expect(button("Manage labels")).toBeEnabled();
+        expect((await read()).catalog).toMatchObject({
+          plannerManagement: true,
+          version: 1,
+        });
+        expect(retries).toHaveLength(0);
+      }
+      await expect
+        .poll(() => page.evaluate(() => !!history.state?.voworaUnsavedGuard))
+        .toBe(false);
+    });
+  });
+}

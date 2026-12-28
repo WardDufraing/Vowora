@@ -1,6 +1,6 @@
 "use client";
 import * as Dialog from "@radix-ui/react-dialog";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   guestLabelColors,
   guestLabelTypes,
@@ -13,6 +13,7 @@ import {
   type GuestLabelResult,
 } from "@vowora/contracts";
 import {
+  useNavigationPromptOpen,
   useWorkspaceNavigationGuard,
   type GuardSaveResult,
 } from "../../../../components/app-shell";
@@ -51,17 +52,20 @@ export function Manager({
     g = guestMessages[locale],
     m = weddingMessages(locale);
   const guard = useWorkspaceNavigationGuard();
+  const navigating = useNavigationPromptOpen();
   const [catalog, setCatalog] = useState(openingCatalog);
   const [review, setReview] = useState<GuestLabel | "deleted">();
   const [invalidName, setInvalidName] = useState(false);
   const [draft, setDraft] = useState<Draft>();
-  const [dirty, setDirty] = useState(false);
+  const [edited, setEdited] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [permission, setPermission] = useState<boolean>();
   const [removal, setRemoval] = useState<Removal>();
   const [pending, setPending] = useState(false);
   const [error, setError] = useState<string>();
   const [offline, setOffline] = useState<Change>();
+  const dirty = edited || (!!offline && offline.action !== "preview");
+  const editing = !!draft;
   const lock = useRef(false);
   const stale = useRef(false);
   const notice = useRef<HTMLParagraphElement>(null);
@@ -80,23 +84,30 @@ export function Manager({
         discard: () => exit.current(stale.current ? "refresh" : "cancel"),
         labels: {
           title: m.unsavedTitle,
-          description: l.unsaved,
-          save: m.unsavedSave,
+          description: editing ? l.unsaved : l.discardRetry,
+          // Only a label draft can be submitted from the navigation prompt.
+          save: editing ? m.unsavedSave : null,
           discard: m.unsavedDiscard,
           stay: m.unsavedStay,
           saveFailed: l.failed,
         },
       }),
-    [guard, l, m],
+    [guard, l, m, editing],
   );
   useEffect(() => {
-    if (!offline) return;
+    guard?.setDirty(dirty);
+  }, [guard, dirty]);
+  // Suspend retries during either discard decision, including Back. Stay
+  // must also resume a retry if the online event arrived during the prompt.
+  useLayoutEffect(() => {
+    if (!offline || pending || discard || navigating) return;
     function retry() {
       void save.current(offline);
     }
+    if (navigator.onLine) return retry();
     window.addEventListener("online", retry, { once: true });
     return () => window.removeEventListener("online", retry);
-  }, [offline]);
+  }, [offline, pending, discard, navigating]);
   useEffect(() => {
     if (error || discard) notice.current?.focus();
     else if (document.activeElement?.id !== "guest-label-name")
@@ -111,8 +122,7 @@ export function Manager({
     close(stale.current ? "refresh" : "cancel");
   }
   function edit(value: Draft) {
-    guard?.setDirty(true);
-    setDirty(true);
+    setEdited(true);
     setDraft(value);
     setInvalidName(false);
     setDiscard(false);
@@ -143,8 +153,8 @@ export function Manager({
     if (!navigate) guard?.setFormSaving(true);
     setPending(true);
     setError(undefined);
-    setOffline(undefined);
     let refreshing = false;
+    let retryLater = false;
     try {
       const response = await postLabelChange(api, tag, parsed.data);
       if (response.status === 401 || response.status === 403) {
@@ -212,10 +222,12 @@ export function Manager({
       stale.current = true;
       if (!refreshing && !navigator.onLine) {
         setError(g.offline);
+        retryLater = true;
         setOffline(change);
       } else setError(l.failed);
       return feedback;
     } finally {
+      if (!retryLater) setOffline(undefined);
       lock.current = false;
       if (!navigate) guard?.setFormSaving(false);
       setPending(false);
@@ -585,7 +597,7 @@ export function Manager({
           {pending && <p role="status">{g.saving}</p>}
           {(error || discard) && (
             <p role="alert" ref={notice} tabIndex={-1} id="label-feedback">
-              {discard ? l.unsaved : error}
+              {discard ? (offline ? l.discardRetry : l.unsaved) : error}
             </p>
           )}
           <div className="button-row">
