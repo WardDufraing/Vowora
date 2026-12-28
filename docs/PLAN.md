@@ -56,7 +56,7 @@
 | 10-a | Guest groups and confirmation | 09-c (merged PR #98) | Done | [Brief / PR #101](steps/10-a.md) |
 | 10-b | Event-part attendance and labels | 10-a (merged PR #101) | Done | [Brief / PR #103](steps/10-b.md) |
 | 10-c | Guest list UX and filters | 10-b (merged PR #103) | Done | [Brief / PR #104](steps/10-c.md) |
-| 11-a | Decision records and lifecycle | 10-c (merged PR #104) | In progress | [Brief](steps/11-a.md) |
+| 11-a | Decision records and lifecycle | 10-c (merged PR #104) | In review | [Brief / PR #105](steps/11-a.md) |
 | 11-b | Decision board and dashboard selectors | 11-a | Not started | [Brief](steps/11-b.md) |
 | 11-c | MVP inspiration board | 11-b | Not started | [Brief](steps/11-c.md) |
 | 12-a | Wedding vendor profiles and service categories | 11-c | Not started | [Brief](steps/12-a.md) |
@@ -98,6 +98,8 @@ At every task boundary verify authorization, cross-tenant isolation, applicable 
 
 ## Progress log
 Record dated PR/commit links, tests actually run, reviewer outcome, blockers and handoff for each completed task.
+
+- 2026-12-28 — [11-a PR #105](https://github.com/WardDufraing/Vowora/pull/105) adds couple-owned decisions, scoped sharing, category lifecycle and View-authorized history. The [handoff](steps/11-a.md) records additive migration 0018, local checks and downstream work. The PR tracks independent review and hosted checks. 11-b waits for owner merge.
 
 - 2026-12-28 — [10-c PR #104](https://github.com/WardDufraing/Vowora/pull/104) merged into main at [b62d9f1](https://github.com/WardDufraing/Vowora/commit/b62d9f1dd42f636f4bffe787365d2638ae88d7ba). [11-a](steps/11-a.md) starts at that merge.
 
