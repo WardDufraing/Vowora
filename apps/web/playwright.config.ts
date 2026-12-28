@@ -3,7 +3,8 @@ import { defineConfig } from "@playwright/test";
 export default defineConfig({
   testDir: "./tests",
   workers: 1,
-  reporter: "list",
+  reporter:
+    process.env.GITHUB_ACTIONS === "true" ? [["list"], ["github"]] : "list",
   use: {
     baseURL: "http://127.0.0.1:3102",
     launchOptions: process.env.CHROMIUM_PATH
