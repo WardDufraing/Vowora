@@ -144,11 +144,19 @@ export function guestCursors(
   actorId: string,
   weddingId: string,
   limit: number,
+  labels: string[] = [],
 ) {
   const sign = (payload: string) =>
     signature(
       secret,
-      JSON.stringify(["guests:name,id:v1", actorId, weddingId, limit, payload]),
+      JSON.stringify([
+        "guests:name,id:v2",
+        actorId,
+        weddingId,
+        limit,
+        labels,
+        payload,
+      ]),
     );
   return {
     encode(page: z.infer<typeof guestPage>) {

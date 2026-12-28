@@ -1,10 +1,14 @@
+import { defaultGuestLabels } from "@vowora/contracts";
+import { labelMessages } from "../../../../lib/guest-label-messages";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { GuestEditor } from "./editor";
 import { Guests } from "./guests";
+import { Manager } from "./manager";
 
 vi.mock("../../../../components/app-shell", () => ({
+  useNavigationPromptOpen: () => false,
   useWorkspaceNavigationGuard: () => null,
 }));
 afterEach(() => vi.unstubAllGlobals());
@@ -20,6 +24,14 @@ const group = {
 const meta = { correlationId: weddingId };
 const zero = { adults: 0, children: 0, total: 0 };
 const data = {
+  catalog: {
+    labels: [],
+    version: 0,
+    plannerManagement: false,
+    canManageParts: false,
+    canGrant: false,
+    assigned: [],
+  },
   items: [],
   editable: false,
   totals: { confirmed: zero, unconfirmed: zero, listed: zero },
@@ -422,5 +434,351 @@ it("does not count a name already matched before the lost PATCH as changed by th
     adults: 4,
     children: 1,
     expectedVersion: 4,
+  });
+});
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "shows ordered, localized parts and the separate hidden filter in %s",
+  async (locale) => {
+    const l = labelMessages[locale];
+    const labels = defaultGuestLabels();
+    labels[4].hidden = true;
+    labels[5].hidden = true;
+    const catalog = { ...data.catalog, labels, assigned: ["vegan"] };
+    const details = {
+      labels: ["dinner", "ceremony"],
+      people: [],
+      dietary: [{ id: "vegan", count: 1 }],
+    };
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        Response.json({
+          data: { ...data, catalog, items: [{ ...group, details }] },
+          meta,
+        }),
+      ),
+    );
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    const summary = await screen.findByRole("rowheader");
+    expect(summary.textContent!.indexOf(l.ceremony)).toBeLessThan(
+      summary.textContent!.indexOf(l.dinner),
+    );
+    expect(summary).toHaveTextContent(l.vegan);
+    expect(summary).not.toHaveTextContent(l.full);
+    fireEvent.click(screen.getByText(l.filter));
+    const section = screen.getByRole("group", { name: l.hidden });
+    expect(section).toHaveTextContent(l.vegan);
+    expect(section).not.toHaveTextContent(l.vegetarian);
+    expect(screen.queryByText(l.manage)).not.toBeInTheDocument();
+  },
+);
+
+it("keeps overlapping attendance edits for review and shows the latest saved parts", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const details = { labels: ["reception"], people: [], dietary: [] };
+  const saved = {
+    ...group,
+    version: 2,
+    details,
+    catalog: { labels: catalog.labels, version: catalog.version },
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: saved, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={group}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  const dinner = screen.getByRole("checkbox", { name: /Dinner/ });
+  fireEvent.click(dinner);
+  fireEvent.click(screen.getByText("Save group"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Reception");
+  expect(dinner).toBeChecked();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(dinner).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: /Reception/ })).toBeChecked();
+});
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "associates dietary and optional person validation with each input in %s",
+  (locale) => {
+    const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+    const l = labelMessages[locale];
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(
+      <GuestEditor
+        {...props}
+        locale={locale}
+        catalog={catalog}
+        group={group}
+        onClose={vi.fn()}
+      />,
+    );
+    fireEvent.click(screen.getByText(l.details));
+    fireEvent.click(screen.getByText(l.addAdult));
+    const vegan = screen.getByRole("spinbutton", { name: new RegExp(l.vegan) });
+    const person = screen.getByRole("textbox", { name: l.personName });
+    fireEvent.change(person, { target: { value: "  " } });
+    fireEvent.input(vegan, { target: { value: "-1" } });
+    fireEvent.click(screen.getByText(guestMessages[locale].save));
+    expect(vegan).toHaveFocus();
+    expect(vegan).toHaveValue(-1);
+    expect(vegan).toHaveAccessibleDescription(
+      l.range.replace("{min}", "0").replace("{max}", "3"),
+    );
+    expect(person).toHaveAccessibleDescription(l.invalidName);
+    expect(fetch).not.toHaveBeenCalled();
+  },
+);
+
+it("retains a saved hidden assignment, showing the rejected increase and the allowed proposal", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const latest = defaultGuestLabels();
+  latest[4].hidden = true;
+  const details = {
+    labels: ["dinner"],
+    people: [],
+    dietary: [{ id: "vegan", count: 1 }],
+  };
+  const current = {
+    ...group,
+    details,
+    catalog: { labels: latest, version: 1 },
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...group, details, version: 2 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  const onClose = vi.fn();
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={{ ...group, details }}
+      onClose={onClose}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  const vegan = screen.getByRole("spinbutton", { name: /Vegan/ });
+  fireEvent.input(vegan, { target: { value: "2" } });
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Vegan × 2");
+  expect(alert).toHaveTextContent("Vegan (Hidden labels) × 1");
+  expect(save).toBeDisabled();
+  expect(vegan).toHaveValue(1);
+  fireEvent.click(screen.getByText(labelMessages.en.accept));
+  fireEvent.click(save);
+  await waitFor(() => expect(onClose).toHaveBeenCalledWith("saved"));
+  expect(JSON.parse(fetch.mock.calls[2][1].body)).toMatchObject({
+    catalogVersion: 1,
+    details,
+  });
+});
+
+it("displays an overlapping saved allergy even if the draft has no such category", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const custom = {
+    id: weddingId,
+    name: "Allergy",
+    type: "dietary",
+    hidden: false,
+    color: "#123456",
+  };
+  const details = {
+    labels: [],
+    people: [],
+    dietary: [{ id: custom.id, count: 1 }],
+  };
+  const current = {
+    ...group,
+    version: 2,
+    details,
+    catalog: { labels: [...catalog.labels, custom], version: 1 },
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 409 }))
+    .mockResolvedValueOnce(Response.json({ data: current, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={group}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  fireEvent.input(screen.getByRole("spinbutton", { name: /Vegan/ }), {
+    target: { value: "2" },
+  });
+  const save = screen.getByText("Save group");
+  fireEvent.click(save);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Allergy × 1");
+  expect(save).toBeDisabled();
+  fireEvent.click(screen.getByText("Use saved values"));
+  expect(screen.getByRole("spinbutton", { name: /Allergy/ })).toHaveValue(1);
+  expect(fetch).toHaveBeenCalledTimes(2);
+});
+
+it("shows unresolved identifiers and quantities and never writes an incomplete snapshot", () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const details = {
+    labels: [],
+    people: [],
+    dietary: [{ id: weddingId, count: 2 }],
+  };
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <GuestEditor
+      {...props}
+      locale="en"
+      catalog={catalog}
+      group={{ ...group, details }}
+      onClose={vi.fn()}
+    />,
+  );
+  fireEvent.click(screen.getByText(labelMessages.en.details));
+  expect(screen.getByRole("alert")).toHaveTextContent(weddingId + " × 2");
+  fireEvent.click(screen.getByText("Save group"));
+  expect(fetch).not.toHaveBeenCalled();
+});
+
+it.each(["en", "nl", "de", "fr"] as const)(
+  "reviews localised affected parts including hidden ones and cancels without a write in %s",
+  async (locale) => {
+    const l = labelMessages[locale];
+    const labels = defaultGuestLabels();
+    labels[2].hidden = true;
+    const catalog = {
+      ...data.catalog,
+      canGrant: true,
+      canManageParts: true,
+      plannerManagement: true,
+      labels,
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(
+        Response.json({ data: { ...data, editable: true, catalog }, meta }),
+      );
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    fireEvent.click(await screen.findByText(l.manage));
+    fireEvent.click(screen.getByRole("checkbox", { name: l.grant }));
+    const dialog = screen.getByRole("dialog", { name: l.disable });
+    expect(dialog).toHaveAccessibleDescription(l.disableInfo);
+    expect(dialog).toHaveTextContent(l.affected);
+    expect(dialog).toHaveTextContent(l.dinner);
+    expect(dialog).toHaveTextContent(l.hidden);
+    fireEvent.click(screen.getByText(guestMessages[locale].cancel));
+    expect(screen.getByRole("checkbox", { name: l.grant })).toBeChecked();
+    expect(fetch).toHaveBeenCalledTimes(1);
+  },
+);
+
+it.each(["order", "delete"])(
+  "retains an offline %s through Stay and retries the original command exactly once",
+  async (action) => {
+    const labels = defaultGuestLabels();
+    labels.push({ ...labels[0], id: weddingId, name: "Tea" });
+    const catalog = {
+      ...data.catalog,
+      labels,
+      version: 4,
+      canManageParts: true,
+    };
+    const close = vi.fn();
+    const fetch = vi.fn();
+    vi.stubGlobal("fetch", fetch);
+    render(<Manager {...props} locale="en" catalog={catalog} close={close} />);
+    if (action === "delete") {
+      const removal = { groups: [], preview: "a".repeat(64) };
+      fetch.mockResolvedValueOnce(
+        Response.json({ data: { version: 4, removal }, meta }),
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "Delete label · Tea" }),
+      );
+      await screen.findByText("Confirm deletion");
+      fetch.mockClear();
+    }
+    fetch
+      .mockRejectedValueOnce(new TypeError())
+      .mockResolvedValueOnce(Response.json({ data: { version: 5 }, meta }));
+    vi.stubGlobal("navigator", { ...navigator, onLine: false });
+    const name =
+      action === "delete" ? "Confirm deletion" : "Move earlier · Dinner";
+    fireEvent.click(screen.getByRole("button", { name }));
+    await screen.findByText(/Offline/);
+    fireEvent.click(screen.getByText("Close"));
+    fireEvent.click(screen.getByText("Stay"));
+    expect(close).not.toHaveBeenCalled();
+    expect(fetch).toHaveBeenCalledTimes(1);
+    vi.stubGlobal("navigator", { ...navigator, onLine: true });
+    fireEvent(window, new Event("online"));
+    fireEvent(window, new Event("online"));
+    await waitFor(() => expect(close).toHaveBeenCalledTimes(1));
+    expect(fetch).toHaveBeenCalledTimes(2);
+    expect(fetch.mock.calls[1]).toEqual(fetch.mock.calls[0]);
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toMatchObject({
+      expectedVersion: 4,
+      change: { action },
+    });
+  },
+);
+
+it("undo carries the opening order, returned version and session and respects revoked access", async () => {
+  const labels = defaultGuestLabels();
+  const catalog = { ...data.catalog, labels, version: 4, canManageParts: true };
+  const snapshot = (version: number) =>
+    Response.json({
+      data: { ...data, editable: true, catalog: { ...catalog, version } },
+      meta,
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot(4))
+    .mockResolvedValueOnce(Response.json({ data: { version: 5 }, meta }))
+    .mockResolvedValueOnce(snapshot(5))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText("Manage labels"));
+  fireEvent.click(
+    screen.getByRole("button", { name: "Move earlier · Dinner" }),
+  );
+  fireEvent.click(await screen.findByText(labelMessages.en.undo));
+  await screen.findByText(guestMessages.en.denied);
+  expect(screen.queryByText(labelMessages.en.undo)).not.toBeInTheDocument();
+  expect(screen.getByText(labelMessages.en.unavailable)).toBeInTheDocument();
+  const [, request] = fetch.mock.calls[3];
+  expect(request.headers["x-vowora-guest-session"]).toBe("session");
+  expect(JSON.parse(request.body)).toEqual({
+    expectedVersion: 5,
+    change: {
+      action: "order",
+      parts: ["ceremony", "reception", "dinner", "dance"],
+    },
   });
 });

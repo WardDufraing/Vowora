@@ -1,10 +1,16 @@
+import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
 import { and, eq, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
+  guestLabelCommandSchema,
+  removeGuestLabelAssignments,
+  type GuestLabelCommand,
+  type GuestLabelResult,
   createGuestGroupSchema,
   updateGuestGroupSchema,
   type GuestGroup,
+  type GuestLabel,
   type CreateGuestGroup,
   type UpdateGuestGroup,
 } from "@vowora/contracts";
@@ -16,6 +22,7 @@ import {
 } from "@vowora/domain";
 import {
   guestGroups as groups,
+  guestCatalogs,
   guestActivity,
   weddingMemberships,
 } from "./schema.js";
@@ -32,11 +39,17 @@ import {
 } from "./tenant.js";
 import { emitPlanningEvent } from "./planning-events.js";
 
-export class GuestGroupError extends Error {
-  constructor(readonly reason: "denied" | "conflict" | "invalid_page") {
-    super("Guest group operation unavailable");
-  }
-}
+import {
+  GuestGroupError,
+  assignedLabels,
+  assignedTo,
+  catalogFor,
+  loadCatalog,
+  labelFilter,
+  checkAssignments,
+  changeCatalog,
+} from "./guest-labels.js";
+export { GuestGroupError };
 
 // A group is shared at the wedding level. No assignment or explicit sharing
 // relationship is inferred from creating a group or viewing another area.
@@ -88,6 +101,7 @@ export class GuestAuthorizationState<
 }
 
 const projection = {
+  details: groups.details,
   id: groups.id,
   name: groups.name,
   adults: groups.adults,
@@ -96,12 +110,20 @@ const projection = {
   version: groups.version,
 };
 
+function groupRecord(
+  row: Omit<GuestGroup, "details"> & { details: GuestGroup["details"] | null },
+): GuestGroup {
+  const { details, ...base } = row;
+  return details ? { ...base, details } : base;
+}
+
 export async function listGuestGroups<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   input: {
     actorId: string;
     weddingId: string;
     limit: number;
+    labels?: string[];
     page?: { scope: string; id: string; version: number };
   },
 ) {
@@ -118,6 +140,9 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
       if (!permits(member, "view")) throw new GuestGroupError("denied");
       const scope = loaded.permissionScopeVersion;
       const tenant = eq(groups.weddingId, weddingId);
+      const catalog = await catalogFor(tx, member);
+      const editable = permits(member, "edit");
+      const filter = labelFilter(catalog.labels, input.labels ?? []);
       // Resolve the signed, versioned sort anchor under the same snapshot. No
       // names in cursors/URLs. A renamed or removed anchor requires a fresh page.
       let after;
@@ -140,7 +165,7 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
       const rows = await tx
         .select(projection)
         .from(groups)
-        .where(and(tenant, after))
+        .where(and(tenant, filter, after))
         .orderBy(sql`lower(${groups.name})`, groups.id)
         .limit(limit + 1);
       const counts = await tx
@@ -172,12 +197,18 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
           totals.listed.children + row.children,
         );
       }
-      const items = rows.slice(0, limit);
+      const items = rows.slice(0, limit).map(groupRecord);
       const last = items.at(-1);
       return {
         items,
         totals,
-        editable: permits(member, "edit"),
+        editable,
+        catalog: {
+          ...catalog,
+          canManageParts: editable && catalog.canManageParts,
+          canGrant: editable && catalog.canGrant,
+          assigned: await assignedLabels(tx, weddingId),
+        },
         next:
           last && rows.length > limit
             ? { scope, id: last.id, version: last.version }
@@ -209,20 +240,45 @@ async function writer<HKT extends PgQueryResultHKT>(
     eq(weddingMemberships.actorId, actorId),
   );
   const member = members.values().next().value;
-  if (!member || !permits(member, "edit")) throw new GuestGroupError("denied");
-  return { actorId, weddingId };
+  if (!member || !permits(member, "view") || !permits(member, "edit"))
+    throw new GuestGroupError("denied");
+  // A shared wedding lock for every guest writer, including first catalog
+  // creation. A delete or hide cannot race an assignment into existence.
+  await call.session.execute(
+    sql`SELECT pg_advisory_xact_lock(hashtextextended(${weddingId}::uuid::text,1002))`,
+  );
+  return { actorId, weddingId, member };
 }
 
-const keys = ["name", "adults", "children", "confirmed"] as const;
+const keys = ["name", "adults", "children", "confirmed", "details"] as const;
 async function recordActivity<HKT extends PgQueryResultHKT>(
   call: Call<HKT>,
   saved: GuestGroup,
+  labels: GuestLabel[],
   before?: GuestGroup,
 ) {
   const occurredAt = new Date();
-  const changedFields = keys.filter((key) => saved[key] !== before?.[key]);
-  const changes = (row: GuestGroup) =>
-    Object.fromEntries(changedFields.map((key) => [key, row[key]]));
+  const changedFields = keys.filter(
+    (key) => !isDeepStrictEqual(saved[key], before?.[key]),
+  );
+  // Only private field history retains custom names. The catalog can later
+  // rename or delete them, so an ID alone cannot describe this change.
+  const changes = (row: GuestGroup) => {
+    const values = Object.fromEntries(
+      changedFields.map((key) => [key, row[key]]),
+    );
+    const details = row.details;
+    if (!changedFields.includes("details") || !details) return values;
+    const ids = new Set([
+      ...details.labels,
+      ...details.dietary.map((d) => d.id),
+      ...details.people.flatMap((p) => p.labels),
+    ]);
+    const customLabels = labels
+      .filter((l) => l.name !== null && ids.has(l.id))
+      .map(({ id, type, name }) => ({ id, type, name }));
+    return customLabels.length ? { ...values, customLabels } : values;
+  };
   await call.session.insert(guestActivity).values({
     weddingId: call.authorization.activeWeddingId!,
     actorId: call.authorization.actorId,
@@ -247,9 +303,10 @@ export async function createGuestGroup<HKT extends PgQueryResultHKT>(
   operation: AuthorizedServerOperation,
   raw: CreateGuestGroup,
 ) {
-  const { requestId, ...fields } = createGuestGroupSchema.parse(raw);
+  const { requestId, catalogVersion, ...fields } =
+    createGuestGroupSchema.parse(raw);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
-    const { weddingId, actorId: creatorActorId } = await writer(call);
+    const { weddingId, actorId: creatorActorId, member } = await writer(call);
     const requestFingerprint = createHash("sha256")
       .update(JSON.stringify(fields))
       .digest("hex");
@@ -267,8 +324,22 @@ export async function createGuestGroup<HKT extends PgQueryResultHKT>(
       })
       .returning(projection);
     if (created) {
-      await recordActivity(call, created);
-      return created;
+      // Resolve replay before checking the catalog. A lost successful POST
+      // still returns its single group even after another member edits labels.
+      const catalog = fields.details
+        ? await catalogFor(call.session, member)
+        : undefined;
+      if (catalog && catalog.version !== catalogVersion)
+        throw new GuestGroupError("catalog_changed");
+      if (fields.details && catalog)
+        checkAssignments(
+          catalog.labels,
+          fields.details,
+          fields.adults + fields.children,
+        );
+      const saved = groupRecord(created);
+      await recordActivity(call, saved, catalog?.labels ?? []);
+      return saved;
     }
     const [existing] = await call.session
       .select(projection)
@@ -283,7 +354,7 @@ export async function createGuestGroup<HKT extends PgQueryResultHKT>(
       )
       .limit(1);
     if (!existing) throw new GuestGroupError("conflict");
-    return existing;
+    return groupRecord(existing);
   });
 }
 
@@ -293,27 +364,53 @@ export async function updateGuestGroup<HKT extends PgQueryResultHKT>(
   id: string,
   raw: UpdateGuestGroup,
 ) {
-  const { expectedVersion, ...fields } = updateGuestGroupSchema.parse(raw);
+  const { expectedVersion, catalogVersion, ...fields } =
+    updateGuestGroupSchema.parse(raw);
   return withAuthorizedTenantTransaction(db, operation, async (call) => {
-    const { weddingId } = await writer(call, id);
+    const { weddingId, member } = await writer(call, id);
     const target = and(eq(groups.weddingId, weddingId), eq(groups.id, id));
-    const [before] = await call.session
+    const [row] = await call.session
       .select(projection)
       .from(groups)
       .where(target)
       .for("update");
-    if (!before) throw new GuestGroupError("denied");
+    if (!row) throw new GuestGroupError("denied");
+    const before = groupRecord(row);
     if (before.version !== expectedVersion)
       throw new GuestGroupError("conflict");
-    if (keys.every((key) => before[key] === fields[key])) return before;
+    // A legacy or counts-only PATCH must preserve details and cannot
+    // reduce the headcount below any existing dietary category.
+    const details = fields.details ?? before.details;
+    const catalog = details
+      ? await catalogFor(call.session, member)
+      : undefined;
+    if (fields.details && catalogVersion !== catalog?.version)
+      throw new GuestGroupError("catalog_changed");
+    if (details && catalog)
+      checkAssignments(
+        catalog.labels,
+        details,
+        fields.adults + fields.children,
+        before.details,
+      );
+    if (
+      keys.every((key) =>
+        isDeepStrictEqual(
+          before[key],
+          key === "details" ? details : fields[key],
+        ),
+      )
+    )
+      return before;
     const [saved] = await call.session
       .update(groups)
       .set({ ...fields, version: expectedVersion + 1 })
       .where(and(target, eq(groups.version, expectedVersion)))
       .returning(projection);
     if (!saved) throw new GuestGroupError("conflict");
-    await recordActivity(call, saved, before);
-    return saved;
+    const updated = groupRecord(saved);
+    await recordActivity(call, updated, catalog?.labels ?? [], before);
+    return updated;
   });
 }
 
@@ -347,6 +444,132 @@ export async function readGuestGroup<HKT extends PgQueryResultHKT>(
       )
       .limit(1);
     if (!group) throw new GuestGroupError("denied");
-    return group;
+    const { version, labels } = await loadCatalog(
+      call.session,
+      call.authorization.activeWeddingId!,
+    );
+    return { ...groupRecord(group), catalog: { version, labels } };
+  });
+}
+
+export async function manageGuestLabels<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  operation: AuthorizedServerOperation,
+  raw: GuestLabelCommand,
+): Promise<GuestLabelResult> {
+  const { expectedVersion, change } = guestLabelCommandSchema.parse(raw);
+  return withAuthorizedTenantTransaction(db, operation, async (call) => {
+    const { weddingId, member } = await writer(call);
+    const catalog = await catalogFor(call.session, member);
+    if (catalog.version !== expectedVersion)
+      throw new GuestGroupError("catalog_changed");
+    const originalLabels = catalog.labels;
+    const previousPlannerManagement = catalog.plannerManagement;
+    const target = changeCatalog(catalog, change);
+    if (
+      change.action === "hide" &&
+      change.hidden &&
+      target?.type === "attendance"
+    ) {
+      const [assigned] = await call.session
+        .select({ id: groups.id })
+        .from(groups)
+        .where(and(eq(groups.weddingId, weddingId), assignedTo(target.id)))
+        .limit(1);
+      if (assigned) throw new GuestGroupError("assigned");
+    }
+    if (change.action === "preview" || change.action === "delete") {
+      const affected = await call.session
+        .select(projection)
+        .from(groups)
+        .where(and(eq(groups.weddingId, weddingId), assignedTo(change.id)))
+        .orderBy(groups.id);
+      // Bind confirmation to every affected record, including changes on other
+      // pages between preview and deletion. Recompute under the writer lock.
+      const preview = createHash("sha256")
+        .update(
+          JSON.stringify([
+            weddingId,
+            expectedVersion,
+            change.id,
+            affected.map((g) => [g.id, g.version]),
+          ]),
+        )
+        .digest("hex");
+      if (change.action === "preview")
+        return {
+          version: catalog.version,
+          removal: {
+            preview,
+            groups: affected.map(({ name, adults, children, details }) => ({
+              name,
+              adults,
+              children,
+              details: details!,
+            })),
+          },
+        };
+      if (change.preview !== preview)
+        throw new GuestGroupError("catalog_changed");
+      if (
+        affected.length &&
+        target?.type === "attendance" &&
+        !change.replacements.length
+      )
+        throw new GuestGroupError("assigned");
+      for (const row of affected) {
+        const details = removeGuestLabelAssignments(
+          row.details!,
+          change.id,
+          change.replacements,
+        );
+        const [saved] = await call.session
+          .update(groups)
+          .set({ details, version: row.version + 1 })
+          .where(
+            and(
+              eq(groups.weddingId, weddingId),
+              eq(groups.id, row.id),
+              eq(groups.version, row.version),
+            ),
+          )
+          .returning(projection);
+        if (!saved) throw new GuestGroupError("catalog_changed");
+        await recordActivity(
+          call,
+          groupRecord(saved),
+          originalLabels,
+          groupRecord(row),
+        );
+      }
+    }
+    const version = expectedVersion + 1;
+    const values = {
+      labels: catalog.labels,
+      plannerManagement: catalog.plannerManagement,
+      version,
+    };
+    await call.session
+      .insert(guestCatalogs)
+      .values({ weddingId, ...values })
+      .onConflictDoUpdate({ target: guestCatalogs.weddingId, set: values });
+    await emitPlanningEvent(
+      call,
+      "guest_catalog.updated",
+      "guest_catalog",
+      weddingId,
+      {
+        version,
+        change: change.action,
+        ...(change.action === "grant"
+          ? {
+              previousPlannerManagement,
+              plannerManagement: catalog.plannerManagement,
+            }
+          : {}),
+      },
+      new Date(),
+    );
+    return { version };
   });
 }

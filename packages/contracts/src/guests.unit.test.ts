@@ -1,6 +1,9 @@
 import { describe, it, expect } from "vitest";
 import {
   createGuestGroupSchema,
+  defaultGuestLabels,
+  emptyGuestDetails,
+  guestGroupResponseSchema,
   updateGuestGroupSchema,
   guestQuerySchema,
   openApiDocument,
@@ -54,4 +57,54 @@ describe("guest group contracts", () => {
         .patch.operationId,
     ).toBe("updateGuestGroup");
   });
+});
+
+it("requires a catalog version for every details write including explicit clears", () => {
+  const details = emptyGuestDetails();
+  const patch = { ...fields, expectedVersion: 2 };
+  for (const catalogVersion of [undefined, -1, 0.5, "0"]) {
+    expect(
+      createGuestGroupSchema.safeParse({ ...create, details, catalogVersion })
+        .success,
+    ).toBe(false);
+    expect(
+      updateGuestGroupSchema.safeParse({ ...patch, details, catalogVersion })
+        .success,
+    ).toBe(false);
+  }
+  expect(
+    createGuestGroupSchema.safeParse({ ...create, details, catalogVersion: 0 })
+      .success,
+  ).toBe(true);
+  expect(
+    updateGuestGroupSchema.safeParse({ ...patch, details, catalogVersion: 1 })
+      .success,
+  ).toBe(true);
+  for (const schema of ["CreateGuestGroup", "UpdateGuestGroup"] as const) {
+    expect(
+      openApiDocument.components.schemas[schema].dependentRequired,
+    ).toEqual({ details: ["catalogVersion"] });
+  }
+});
+
+it("limits the authorized record snapshot to the label list and version", () => {
+  const catalog = { labels: defaultGuestLabels(), version: 1 };
+  const record = {
+    ...fields,
+    id: "019a1f5e-70a0-7000-8000-000000000003",
+    version: 2,
+  };
+  const response = {
+    data: { ...record, catalog },
+    meta: { correlationId: record.id },
+  };
+  expect(guestGroupResponseSchema.parse(response).data.catalog).toEqual(
+    catalog,
+  );
+  expect(
+    guestGroupResponseSchema.safeParse({
+      ...response,
+      data: { ...record, catalog: { ...catalog, assigned: ["vegan"] } },
+    }).success,
+  ).toBe(false);
 });

@@ -3,6 +3,9 @@ import * as Dialog from "@radix-ui/react-dialog";
 import { useEffect, useRef, useState } from "react";
 import {
   guestFieldsSchema,
+  validDietaryCounts,
+  type GuestCatalog,
+  type GuestDetails,
   guestGroupResponseSchema,
   type GuestGroup,
   type GuestFields,
@@ -16,15 +19,21 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { weddingMessages } from "../../../../lib/wedding-messages";
 
+import { labelMessages } from "../../../../lib/guest-label-messages";
+import { DetailEditor, Summary, detailErrors, labelName } from "./labels";
+
+import { freshCatalog } from "./catalog";
+import {
+  assignedIds,
+  trackDetails,
+  trackFields,
+  reconcile,
+  rebaseDetails,
+  type SaveCycle,
+} from "./reconcile";
+
 const inputs = ["name", "adults", "children"] as const;
-const fields = [...inputs, "confirmed"] as const;
 type Field = (typeof inputs)[number];
-type SaveCycle = {
-  // Only these fields could have changed in a lost PATCH at this version.
-  submitted: Set<keyof GuestFields>;
-  // Preserve all pending edits, even if an intermediate read matches them.
-  pending: Set<keyof GuestFields>;
-};
 const fieldId = (field: Field) => "guest-" + field;
 function draftFor(group?: GuestFields) {
   return {
@@ -32,37 +41,13 @@ function draftFor(group?: GuestFields) {
     adults: group ? String(group.adults) : "",
     children: group ? String(group.children) : "",
     confirmed: group?.confirmed ?? false,
+    details: group?.details,
   };
 }
 const count = (value: string) => (/^\d+$/.test(value) ? Number(value) : NaN);
 
-// Carry forward concurrent changes to untouched fields. Overlapping changes
-// stay in the form for an explicit comparison with the newly loaded values.
-function reconcile(
-  original: GuestGroup,
-  current: GuestGroup,
-  draft: GuestFields,
-  cycle: SaveCycle,
-) {
-  let conflict = false;
-  const merged = { ...draft };
-  function reconcileField<K extends keyof GuestFields>(field: K) {
-    if (!cycle.pending.has(field)) {
-      merged[field] = current[field];
-      return;
-    }
-    if (current[field] === draft[field]) return;
-    // Two writes can hide a reversal. Our PATCH may have committed and
-    // another member may have restored the field to its opening value.
-    const possibleReversal =
-      current.version > original.version + 1 && cycle.submitted.has(field);
-    if (current[field] !== original[field] || possibleReversal) conflict = true;
-  }
-  for (const key of fields) reconcileField(key);
-  return { conflict, merged };
-}
-
 export function GuestEditor({
+  catalog: openingCatalog,
   api,
   tag,
   group,
@@ -70,6 +55,7 @@ export function GuestEditor({
   onClose,
   restoreFocus,
 }: {
+  catalog?: GuestCatalog;
   api: string;
   tag: string;
   group: GuestGroup | undefined;
@@ -77,18 +63,40 @@ export function GuestEditor({
   onClose: (outcome: "cancel" | "saved" | "refresh" | "denied") => void;
   restoreFocus: () => void;
 }) {
+  const [catalog, setCatalog] = useState(openingCatalog);
+  const [review, setReview] = useState<{
+    catalog: GuestCatalog;
+    details: GuestDetails;
+  }>();
+  const labels = labelMessages[locale];
   const l = guestMessages[locale],
     m = weddingMessages(locale);
   const guard = useWorkspaceNavigationGuard();
   const [draft, setDraft] = useState(() => draftFor(group));
   const [source, setSource] = useState(group);
+  const [raw, setRaw] = useState<Record<string, string>>({});
+  const [showErrors, setShowErrors] = useState(false);
+  const errors = detailErrors(
+    catalog,
+    draft.details,
+    source?.details,
+    count(draft.adults) + count(draft.children),
+    raw,
+    locale,
+  );
   const [requestId] = useState(() => crypto.randomUUID());
   const [pending, setPending] = useState(false);
   const [dirty, setDirty] = useState(false);
   const [discard, setDiscard] = useState(false);
   const [invalid, setInvalid] = useState<Field[]>([]);
   const [failure, setFailure] = useState<
-    "saveError" | "offline" | "conflict" | "duplicate" | null
+    | "saveError"
+    | "offline"
+    | "conflict"
+    | "duplicate"
+    | "invalid"
+    | "changed"
+    | null
   >(null);
   const lock = useRef(false);
   const saveCycle = useRef<SaveCycle | null>(null);
@@ -127,19 +135,32 @@ export function GuestEditor({
     return () => window.removeEventListener("online", retry);
   }, [failure]);
   useEffect(() => {
-    if (!pending && (failure || discard)) notice.current?.focus();
+    if (
+      !pending &&
+      (failure || discard) &&
+      !(failure === "invalid" && !discard)
+    )
+      notice.current?.focus();
   }, [pending, failure, discard]);
   function change<K extends keyof typeof draft>(
     key: K,
     value: (typeof draft)[K],
   ) {
-    saveCycle.current?.pending.add(key);
+    if (saveCycle.current) {
+      if (key === "details")
+        trackDetails(
+          saveCycle.current.pending,
+          draft.details,
+          value as GuestDetails,
+        );
+      else saveCycle.current.pending.add(key);
+    }
     setDraft({ ...draft, [key]: value });
     setDirty(true);
     guard?.setDirty(true);
     setDiscard(false);
     // An edit to a pending offline draft must not cancel the promised retry.
-    if (failure === "saveError") setFailure(null);
+    if (failure === "saveError" || failure === "invalid") setFailure(null);
     setInvalid(invalid.filter((field) => field !== key));
   }
   function close() {
@@ -156,19 +177,62 @@ export function GuestEditor({
     const feedback = { invalidFieldId: "guest-save-feedback" };
     if (lock.current) return { invalidFieldId: "guest-form" };
     setDiscard(false);
-    if (navigate && failure === "conflict") return feedback;
+    if (review || (navigate && failure === "conflict")) {
+      notice.current?.focus();
+      return feedback;
+    }
     if (!navigate) guard?.setFormSaving(true);
     const parsed = guestFieldsSchema.safeParse({
       ...draft,
       adults: count(draft.adults),
       children: count(draft.children),
     });
-    if (!parsed.success) {
-      const errors = inputs.filter((key) =>
-        parsed.error.issues.some((issue) => issue.path[0] === key),
+    function detailsValid(
+      value: GuestFields,
+      catalog: GuestCatalog | undefined,
+      baseline?: GuestGroup,
+    ) {
+      return (
+        !value.details ||
+        (!!catalog &&
+          assignedIds(value.details).every((id) =>
+            catalog.labels.some((l) => l.id === id),
+          ) &&
+          value.details.dietary.every((d) => {
+            const label = catalog.labels.find((v) => v.id === d.id);
+            return (
+              !label?.hidden ||
+              d.count <=
+                (baseline?.details?.dietary.find((row) => row.id === d.id)
+                  ?.count ?? 0)
+            );
+          }) &&
+          validDietaryCounts(
+            value.details,
+            value.adults + value.children,
+            catalog.labels.filter((v) => v.type === "dietary").map((v) => v.id),
+          ))
       );
-      setInvalid(errors);
-      const id = fieldId(errors[0]);
+    }
+    const invalidFields = inputs.filter(
+      (key) =>
+        !parsed.success && parsed.error.issues.some((i) => i.path[0] === key),
+    );
+    setInvalid(invalidFields);
+    setShowErrors(true);
+    const firstDetail = Object.keys(errors)[0];
+    if (
+      !parsed.success ||
+      firstDetail ||
+      !detailsValid(parsed.data, catalog, source)
+    ) {
+      if (firstDetail || !invalidFields.length) {
+        document.getElementById("guest-details")?.setAttribute("open", "");
+        setFailure("invalid");
+      }
+      const id = invalidFields.length
+        ? fieldId(invalidFields[0])
+        : (firstDetail ?? feedback.invalidFieldId);
       const field = document.getElementById(id);
       if (!navigate) guard?.setFormSaving(false, field);
       field?.focus();
@@ -186,6 +250,7 @@ export function GuestEditor({
       onClose("denied");
       return { invalidFieldId: "guest-denied" };
     };
+    let activeCatalog = catalog;
     let original = source,
       values = parsed.data;
     // Capture the user's changes before the first conflict read can replace
@@ -194,10 +259,7 @@ export function GuestEditor({
       pending: new Set(),
       submitted: new Set(),
     });
-    if (original) {
-      for (const key of fields)
-        if (values[key] !== original[key]) cycle.pending.add(key);
-    }
+    if (original) trackFields(cycle.pending, original, values);
     let writing = false;
     try {
       for (let attempt = 0; attempt < 2; attempt++) {
@@ -205,37 +267,87 @@ export function GuestEditor({
         const response = await fetch(path, {
           method: original ? "PATCH" : "POST",
           headers,
-          body: JSON.stringify(
-            original
-              ? { ...values, expectedVersion: original.version }
-              : { ...values, requestId },
-          ),
+          body: JSON.stringify({
+            ...values,
+            ...(values.details
+              ? { catalogVersion: activeCatalog?.version }
+              : {}),
+            ...(original
+              ? { expectedVersion: original.version }
+              : { requestId }),
+          }),
         });
         if (response.status === 401 || response.status === 403) return deny();
+        if (response.status === 400) {
+          directoryStale.current = true;
+          setFailure("changed");
+          return feedback;
+        }
         if (response.status === 409) {
           writing = false;
           directoryStale.current = true;
-          if (!original) {
-            setFailure("duplicate");
-            return feedback;
+          let current: GuestGroup | undefined,
+            latestCatalog = activeCatalog;
+          let merged = values,
+            conflict = false,
+            detailConflict = false;
+          if (original) {
+            const latest = await fetch(path, { headers, cache: "no-store" });
+            if (latest.status === 401 || latest.status === 403) return deny();
+            if (!latest.ok) throw new Error();
+            const { catalog: fresh, ...record } =
+              guestGroupResponseSchema.parse(await latest.json()).data;
+            if (activeCatalog) {
+              if (!fresh) throw new Error();
+              latestCatalog = { ...activeCatalog, ...fresh };
+            }
+            current = record;
+            ({ merged, conflict, detailConflict } = reconcile(
+              original,
+              current,
+              values,
+              cycle,
+            ));
+          } else {
+            const problem = await response.json().catch(() => null);
+            if (problem?.code !== "GUEST_LABELS_CHANGED") {
+              setFailure("duplicate");
+              return feedback;
+            }
+            const fresh = await freshCatalog(api, tag);
+            if (!fresh) return deny();
+            latestCatalog = fresh;
           }
-          const latest = await fetch(path, { headers, cache: "no-store" });
-          if (latest.status === 401 || latest.status === 403) return deny();
-          if (!latest.ok) throw new Error();
-          const current = guestGroupResponseSchema.parse(
-            await latest.json(),
-          ).data;
-          const { merged, conflict } = reconcile(
-            original,
-            current,
-            values,
-            cycle,
-          );
-          // Any next PATCH targets the newly loaded version.
+          if (
+            latestCatalog &&
+            activeCatalog &&
+            values.details &&
+            merged.details
+          ) {
+            const rebased = rebaseDetails(
+              activeCatalog,
+              latestCatalog,
+              values.details,
+              merged.details,
+              current?.details,
+              original?.details,
+            );
+            if (detailConflict || rebased.review) {
+              setReview({ catalog: activeCatalog, details: values.details });
+              conflict = true;
+            }
+            merged = { ...merged, details: rebased.details };
+          }
           cycle.submitted.clear();
+          activeCatalog = latestCatalog;
+          setCatalog(latestCatalog);
           setSource(current);
           setDraft(draftFor(merged));
-          if (conflict || attempt > 0) {
+          if (
+            conflict ||
+            attempt > 0 ||
+            !detailsValid(merged, latestCatalog, current)
+          ) {
             setFailure("conflict");
             return feedback;
           }
@@ -252,8 +364,7 @@ export function GuestEditor({
     } catch {
       directoryStale.current = true;
       if (original && writing) {
-        for (const key of fields)
-          if (values[key] !== original[key]) cycle.submitted.add(key);
+        trackFields(cycle.submitted, original, values);
       }
       setFailure(navigator.onLine ? "saveError" : "offline");
       return feedback;
@@ -339,6 +450,19 @@ export function GuestEditor({
               />
               {l.confirm}
             </label>
+            {catalog && (
+              <DetailEditor
+                catalog={catalog}
+                details={draft.details}
+                before={source?.details}
+                locale={locale}
+                raw={raw}
+                setRaw={setRaw}
+                errors={showErrors ? errors : {}}
+                pending={pending}
+                change={(d) => change("details", d)}
+              />
+            )}
             {(failure || discard) && (
               <div
                 id="guest-save-feedback"
@@ -346,18 +470,90 @@ export function GuestEditor({
                 tabIndex={-1}
                 role="alert"
               >
-                {discard ? <p>{l.unsaved}</p> : failure && <p>{l[failure]}</p>}
-                {!discard && failure === "conflict" && source && (
-                  <>
+                {discard ? (
+                  <p>{l.unsaved}</p>
+                ) : (
+                  failure && (
                     <p>
-                      {source.name} · {l.adults} {source.adults} · {l.children}{" "}
-                      {source.children} ·{" "}
-                      {source.confirmed ? l.confirmed : l.unconfirmed}
+                      {failure === "invalid" || failure === "changed"
+                        ? labels[failure]
+                        : l[failure]}
                     </p>
+                  )
+                )}
+                {!discard &&
+                  failure === "invalid" &&
+                  Object.keys(errors).length > 1 &&
+                  Object.entries(errors).map(([id, error]) => {
+                    const label = catalog?.labels.find(
+                      (v) => "dietary-" + v.id === id,
+                    );
+                    return (
+                      <button
+                        type="button"
+                        key={id}
+                        onClick={() => document.getElementById(id)?.focus()}
+                      >
+                        {label ? labelName(label, locale) : labels.personName} ·{" "}
+                        {error}
+                      </button>
+                    );
+                  })}
+                {!discard && review && catalog && (
+                  <>
+                    <p>{labels.review}</p>
+                    <strong>{labels.before}</strong>
+                    {!review.details.people.length &&
+                      !assignedIds(review.details).length &&
+                      labels.empty}
+                    <Summary
+                      details={review.details}
+                      locale={locale}
+                      catalog={review.catalog}
+                    />
+                    <strong>{labels.proposed}</strong>
+                    {draft.details &&
+                      !draft.details.people.length &&
+                      !assignedIds(draft.details).length &&
+                      labels.empty}
+                    <Summary
+                      details={draft.details}
+                      locale={locale}
+                      catalog={catalog}
+                    />
                     <button
                       type="button"
                       onClick={() => {
+                        setReview(undefined);
+                        setFailure(null);
+                      }}
+                    >
+                      {labels.accept}
+                    </button>
+                  </>
+                )}
+                {!discard && failure === "conflict" && source && (
+                  <>
+                    <p>
+                      <strong>{labels.current}</strong> · {source.name} ·{" "}
+                      {l.adults} {source.adults} · {l.children}{" "}
+                      {source.children} ·{" "}
+                      {source.confirmed ? l.confirmed : l.unconfirmed}
+                    </p>
+                    {catalog && (
+                      <Summary
+                        details={source.details}
+                        locale={locale}
+                        catalog={catalog}
+                      />
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReview(undefined);
                         saveCycle.current = null;
+                        setRaw({});
+                        setShowErrors(false);
                         setDraft(draftFor(source));
                         setInvalid([]);
                         setFailure(null);
@@ -370,7 +566,7 @@ export function GuestEditor({
               </div>
             )}
             <div className="button-row">
-              <button type="submit" disabled={pending}>
+              <button type="submit" disabled={pending || !!review}>
                 {pending ? l.saving : l.save}
               </button>
               {discard ? (

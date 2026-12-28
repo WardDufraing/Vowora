@@ -1,6 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
+  guestLabelCommandSchema,
+  guestLabelFilterSchema,
+  guestLabelResponseSchema,
   createGuestGroupSchema,
   updateGuestGroupSchema,
   guestQuerySchema,
@@ -8,6 +11,7 @@ import {
   guestCollectionResponseSchema,
 } from "@vowora/contracts";
 import {
+  manageGuestLabels,
   GuestAuthorizationState,
   GuestGroupError,
   createGuestGroup,
@@ -36,7 +40,7 @@ export function guestSessionTag(sessionId: string, weddingId: string) {
 export async function guestRequest(
   request: Request,
   params: { weddingId: string; groupId?: string },
-  operation: "list" | "create" | "read" | "update",
+  operation: "filter" | "labels" | "list" | "create" | "read" | "update",
 ) {
   const correlationId = correlationIdFor(request);
   const meta = { correlationId };
@@ -76,15 +80,29 @@ export async function guestRequest(
       return denied();
     const db = getRuntimeDatabase().database;
     const search = new URL(request.url).searchParams;
-    if (operation === "list") {
+    if (operation === "list" || operation === "filter") {
+      // Dietary selections stay out of URLs and signed cursor payloads.
+      const labels =
+        operation === "filter"
+          ? guestLabelFilterSchema.parse(
+              await request.json().catch(() => undefined),
+            ).labels
+          : [];
       if (search.size !== new Set(search.keys()).size) return invalid();
       const query = guestQuerySchema.parse(Object.fromEntries(search));
       const limit = Number(query.limit);
-      const cursor = guestCursors(env.AUTH_SECRET, actorId, weddingId, limit);
+      const cursor = guestCursors(
+        env.AUTH_SECRET,
+        actorId,
+        weddingId,
+        limit,
+        labels,
+      );
       const { next, ...page } = await listGuestGroups(db, {
         actorId,
         weddingId,
         limit,
+        labels,
         ...(query.cursor ? { page: cursor.decode(query.cursor) } : {}),
       });
       return jsonResponse(
@@ -97,7 +115,9 @@ export async function guestRequest(
     }
     if (search.size) return invalid();
     const groupId =
-      operation === "create" ? undefined : id.parse(params.groupId);
+      operation === "create" || operation === "labels"
+        ? undefined
+        : id.parse(params.groupId);
     const capability = await authorizeWeddingServerOperation(
       { actorId },
       groupId
@@ -121,6 +141,17 @@ export async function guestRequest(
       operation === "read"
         ? undefined
         : await request.json().catch(() => undefined);
+    if (operation === "labels") {
+      const data = await manageGuestLabels(
+        db,
+        capability,
+        guestLabelCommandSchema.parse(body),
+      );
+      return jsonResponse(
+        guestLabelResponseSchema.parse({ data, meta }),
+        correlationId,
+      );
+    }
     const data =
       operation === "create"
         ? await createGuestGroup(
@@ -142,6 +173,26 @@ export async function guestRequest(
       operation === "create" ? 201 : 200,
     );
   } catch (error) {
+    if (error instanceof GuestGroupError) {
+      if (error.reason === "catalog_changed")
+        return problem(
+          409,
+          "GUEST_LABELS_CHANGED",
+          "Reload the current labels and assignments.",
+        );
+      if (error.reason === "assigned")
+        return problem(
+          409,
+          "GUEST_PART_ASSIGNED",
+          "Reassign affected groups first.",
+        );
+      if (error.reason === "invalid_labels")
+        return problem(
+          400,
+          "GUEST_LABELS_INVALID",
+          "Check guest labels and quantities.",
+        );
+    }
     if (error instanceof GuestGroupError && error.reason === "conflict")
       return problem(
         409,

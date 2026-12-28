@@ -57,6 +57,7 @@ const planningInteractionTables = [
   "planning_task_dependencies",
 ] as const;
 const guestMutableColumns = [
+  "details",
   "name",
   "adults",
   "children",
@@ -80,6 +81,7 @@ const allApplicationTables = [
   "schema_metadata",
   "guest_groups",
   "guest_activity",
+  "guest_catalogs",
   "wedding_contacts",
   "contact_appointments",
   "wedding_vendors",
@@ -179,7 +181,11 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT", "DELETE"]);
-  if (tableName === "guest_groups" || tableName === "guest_activity")
+  if (
+    tableName === "guest_groups" ||
+    tableName === "guest_activity" ||
+    tableName === "guest_catalogs"
+  )
     return new Set(["SELECT", "INSERT"]);
   if (tableName === "wedding_contacts") return new Set(["SELECT", "INSERT"]);
   if ((planningTables as readonly string[]).includes(tableName)) {
@@ -341,6 +347,12 @@ function expectedColumnPrivileges(
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT"]);
+  if (tableName === "guest_catalogs")
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(columnName === "wedding_id" ? [] : ["UPDATE"]),
+    ]);
   if (tableName === "guest_activity") return new Set(["SELECT", "INSERT"]);
   if (tableName === "guest_groups")
     return new Set([
@@ -664,7 +676,10 @@ async function reconcileRuntimeGrants(
       `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
     );
     await client.query(
-      `GRANT SELECT, INSERT ON TABLE "guest_groups", "guest_activity" TO ${role}`,
+      `GRANT UPDATE ("version","labels","planner_management") ON TABLE "guest_catalogs" TO ${role}`,
+    );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "guest_groups", "guest_activity", "guest_catalogs" TO ${role}`,
     );
     await client.query(
       `GRANT UPDATE (${guestMutableColumns.map(quoteIdentifier).join(", ")}) ON TABLE "guest_groups" TO ${role}`,
@@ -1191,7 +1206,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 37) {
+  if (allApplicationTables.length !== 38) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

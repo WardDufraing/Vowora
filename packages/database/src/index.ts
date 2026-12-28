@@ -173,6 +173,7 @@ export {
   changeVendorContact,
 } from "./vendor-contacts.js";
 export {
+  manageGuestLabels,
   GuestGroupError,
   GuestAuthorizationState,
   readGuestGroup,

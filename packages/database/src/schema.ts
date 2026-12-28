@@ -1666,6 +1666,27 @@ export const vendorContactLinks = pgTable(
   ],
 );
 
+// One versioned catalog per wedding. No row until the first customization.
+export const guestCatalogs = pgTable(
+  "guest_catalogs",
+  {
+    weddingId: uuid("wedding_id")
+      .primaryKey()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    version: integer("version").notNull(),
+    labels: jsonb("labels")
+      .$type<import("@vowora/contracts").GuestLabel[]>()
+      .notNull(),
+    plannerManagement: boolean("planner_management").notNull(),
+  },
+  (t) => [
+    check(
+      "guest_catalogs_shape",
+      sql`${t.version} > 0 and jsonb_typeof(${t.labels}) = 'array'`,
+    ),
+  ],
+);
+
 export const guestGroups = pgTable(
   "guest_groups",
   {
@@ -1678,6 +1699,7 @@ export const guestGroups = pgTable(
     adults: integer("adults").notNull(),
     children: integer("children").notNull(),
     confirmed: boolean("confirmed").notNull(),
+    details: jsonb("details").$type<import("@vowora/contracts").GuestDetails>(),
     version: integer("version").default(1).notNull(),
   },
   (t) => [
@@ -1708,6 +1730,12 @@ export const guestGroups = pgTable(
 
 // DEC-737–739. Keep personal field changes separate from operational events.
 // Activity survives a future permanent deletion (DEC-733).
+type GuestActivityFields = Partial<import("@vowora/contracts").GuestGroup> & {
+  customLabels?: Pick<
+    import("@vowora/contracts").GuestLabel,
+    "id" | "type" | "name"
+  >[];
+};
 export const guestActivity = pgTable(
   "guest_activity",
   {
@@ -1717,12 +1745,8 @@ export const guestActivity = pgTable(
     version: integer("version").notNull(),
     actorId: uuid("actor_id").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
-    previous: jsonb("previous")
-      .$type<Partial<import("@vowora/contracts").GuestFields>>()
-      .notNull(),
-    current: jsonb("current")
-      .$type<Partial<import("@vowora/contracts").GuestFields>>()
-      .notNull(),
+    previous: jsonb("previous").$type<GuestActivityFields>().notNull(),
+    current: jsonb("current").$type<GuestActivityFields>().notNull(),
   },
   (t) => [
     foreignKey({

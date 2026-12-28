@@ -767,3 +767,635 @@ for (const method of ["PATCH", "POST"] as const) {
     },
   );
 }
+
+test("mobile event parts, individual labels, hidden filters and guided removal", async ({
+  browser,
+}) => {
+  test.setTimeout(90_000);
+  await withDirectory(browser, async ({ page, api, path, partner }) => {
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const manage = () => button("Manage labels").click();
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.goto(path);
+    await manage();
+    await button("Add label · Event Attendance").click();
+    await page.getByLabel("Label name").fill("Brunch");
+    await button("Save").click();
+    await expect(page.getByText("Labels updated.")).toBeVisible();
+    await manage();
+    await button("Move earlier · Brunch").click();
+    await button("Add group").click();
+    await page.getByRole("textbox", { name: "Group name" }).fill("Household");
+    await page.getByRole("textbox", { name: "Adults" }).fill("2");
+    await page.getByRole("textbox", { name: "Children" }).fill("0");
+    await page.getByText("Attendance, labels and people").click();
+    const dialog = page.getByRole("dialog");
+    const parts = dialog.getByRole("group", {
+      name: "Event Attendance",
+      exact: true,
+    });
+    const choices = parts.getByRole("checkbox");
+    await expect(choices).toHaveCount(5);
+    await expect(choices.nth(3)).toHaveAccessibleName(/Brunch/);
+    for (const choice of await choices.all()) await choice.check();
+    await expect(parts.getByText("Full event")).toBeVisible();
+    await button("Add adult").click();
+    await button("Add adult").click();
+    const first = dialog.getByRole("group", { name: "Adult 1", exact: true });
+    const second = dialog.getByRole("group", { name: "Adult 2", exact: true });
+    await second.getByRole("checkbox", { name: /Vegan/ }).check();
+    await first.getByRole("button", { name: "Remove person" }).click();
+    await expect(second.getByRole("checkbox", { name: /Vegan/ })).toBeChecked();
+    await second.getByRole("textbox").fill("Synthetic guest");
+    const vegan = dialog.getByRole("spinbutton", { name: /Vegan/ });
+    await expect(vegan).toHaveValue("1");
+    await vegan.fill("3");
+    await button("Save group").click();
+    await expect(page.getByRole("alert")).toContainText("cannot exceed");
+    await vegan.fill("2");
+    await dialog.getByRole("spinbutton", { name: /Vegetarian/ }).fill("2");
+    await button("Save group").click();
+    const row = page.getByRole("article").filter({ hasText: "Household" });
+    await expect(row).toContainText("Full event");
+    await expect(row).toContainText("Synthetic guest");
+    await manage();
+    await button("Hide · Vegan").click();
+    await expect(row).toContainText("Vegan");
+    await page.getByText("Filter by label").click();
+    const hidden = page.getByRole("group", { name: "Hidden labels" });
+    await hidden.getByRole("checkbox", { name: /Vegan/ }).check();
+    await expect(row.locator("mark")).toHaveText("Synthetic guest");
+    expect(page.url()).not.toContain("vegan");
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await button("Clear filters").click();
+    await button("Add group").click();
+    await dialog.getByText("Attendance, labels and people").click();
+    await expect(dialog.getByRole("spinbutton", { name: /Vegan/ })).toHaveCount(
+      0,
+    );
+    await button("Cancel").click();
+    await manage();
+    await button("Delete label · Brunch").click();
+    await expect(dialog).toContainText("Synthetic guest");
+    await expect(button("Confirm deletion")).toBeDisabled();
+    await dialog.getByRole("checkbox", { name: /Ceremony/ }).check();
+    await expect(button("Confirm deletion")).toBeEnabled();
+    const data = (await (await partner.request.get(api)).json()).data;
+    const [group] = data.items;
+    expect(group.details.people[0]).toMatchObject({
+      name: "Synthetic guest",
+      number: 2,
+      labels: ["vegan"],
+    });
+    expect(
+      (
+        await partner.request.patch(api + "/" + group.id, {
+          headers: { origin: base },
+          data: {
+            name: "Changed",
+            adults: 2,
+            children: 0,
+            expectedVersion: group.version,
+            confirmed: true,
+          },
+        })
+      ).status(),
+    ).toBe(200);
+    await button("Confirm deletion").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    await expect(button("Confirm deletion")).toHaveCount(0);
+    await button("Delete label · Brunch").click();
+    await expect(dialog).toContainText("Changed");
+    await dialog.getByRole("checkbox", { name: /Dinner/ }).check();
+    await button("Confirm deletion").click();
+    await expect(
+      page.getByRole("article").filter({ hasText: "Changed" }),
+    ).toContainText("Full event");
+    const result = (await (await partner.request.get(api)).json()).data;
+    expect(result.items[0].details.labels).toHaveLength(4);
+    expect(JSON.stringify(result.catalog)).not.toContain("Brunch");
+  });
+});
+
+function partnerLabels({ api, partner }: Directory) {
+  const read = async () => (await (await partner.request.get(api)).json()).data;
+  const change = async (expectedVersion: number, change: object) => {
+    const result = await partner.request.post(api + "/labels", {
+      headers: { origin: base },
+      data: { expectedVersion, change },
+    });
+    expect(result.status()).toBe(200);
+    return (await result.json()).data;
+  };
+  return { read, change };
+}
+test("a concurrent new allergy and person survive an attendance save", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner } = directory;
+    const { read, change } = partnerLabels(directory);
+    const { url, saved, confirmed } = await draftConfirmation(directory);
+    await confirmed.uncheck();
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await change(0, {
+      action: "create",
+      type: "dietary",
+      name: "New peanut allergy",
+    });
+    const { id } = (await read()).catalog.labels.at(-1);
+    const person = {
+      id: randomUUID(),
+      number: 1,
+      age: "adult",
+      name: "Synthetic adult",
+      labels: [id],
+    };
+    const details = {
+      labels: [],
+      dietary: [{ id, count: 1 }],
+      people: [person],
+    };
+    const response = await partner.request.patch(url, {
+      headers: { origin: base },
+      data: { ...initial, details, expectedVersion: 1, catalogVersion: 1 },
+    });
+    expect(response.status()).toBe(200);
+    await page.getByRole("button", { name: "Save group" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("rowheader")).toContainText(
+      "New peanut allergy × 1",
+    );
+    expect(await saved()).toMatchObject({
+      version: 3,
+      details: { ...details, labels: ["dinner"] },
+    });
+  });
+});
+
+test("renaming a dietary label blocks stale writes including guarded Back until explicit review", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "dietary", name: "Nut allergy" });
+    const { id } = (await read()).catalog.labels.at(-1);
+    const { saved } = await draftConfirmation(directory);
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("spinbutton", { name: /Nut allergy/ }).fill("2");
+    await change(1, { action: "rename", id, name: "Shellfish" });
+    const save = page.getByRole("button", { name: "Save group" });
+    await save.click();
+    const alert = page.getByRole("alert");
+    await expect(alert).toContainText("Nut allergy × 2");
+    await expect(alert).toContainText("Shellfish × 2");
+    await expect(save).toBeDisabled();
+    await page.goBack();
+    const guard = page.getByRole("dialog", { name: "Unsaved changes" });
+    await guard.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(alert).toBeFocused();
+    expect((await saved()).version).toBe(1);
+    await page.getByRole("button", { name: "Accept proposed changes" }).click();
+    await page.getByRole("spinbutton", { name: /Shellfish/ }).fill("1");
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect(await saved()).toMatchObject({
+      version: 2,
+      details: { dietary: [{ id, count: 1 }] },
+    });
+  });
+});
+
+test("partial numeric input never clears a saved diet through Save, Back or reconnect", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page } = directory;
+    const { saved } = await draftConfirmation(directory);
+    const details = page.getByText("Attendance, labels and people");
+    await details.click();
+    const vegan = page.getByRole("spinbutton", { name: /Vegan/ });
+    const save = page.getByRole("button", { name: "Save group" });
+    await vegan.fill("1");
+    await save.click();
+    await page.getByRole("button", { name: /Edit group.*Synthetic/ }).click();
+    await details.click();
+    await expect(vegan).toHaveValue("1");
+    let writes = 0;
+    page.on("request", (r) => {
+      if (r.method() === "PATCH") writes++;
+    });
+    await vegan.press("End");
+    await vegan.press("e");
+    expect(
+      await vegan.evaluate((el: HTMLInputElement) => el.validity.badInput),
+    ).toBe(true);
+    await save.click();
+    await expect(vegan).toBeFocused();
+    await expect(vegan).toHaveAccessibleDescription(/whole number/);
+    await page.goBack();
+    const guard = page.getByRole("dialog", { name: "Unsaved changes" });
+    await guard.getByRole("button", { name: "Save", exact: true }).click();
+    await expect(guard).toHaveCount(0);
+    await expect(vegan).toBeFocused();
+    expect(writes).toBe(0);
+    await vegan.fill("1");
+    await page.context().setOffline(true);
+    await save.click();
+    await expect(page.getByRole("alert")).toContainText("Offline");
+    await vegan.press("End");
+    await vegan.press("e");
+    const attempts = writes;
+    await page.context().setOffline(false);
+    await expect(vegan).toHaveAccessibleDescription(/whole number/);
+    await expect(page.getByRole("alert")).toContainText("cannot exceed");
+    expect(writes).toBe(attempts);
+    expect(await saved()).toMatchObject({
+      version: 2,
+      details: { dietary: [{ id: "vegan", count: 1 }] },
+    });
+    await vegan.fill("0");
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await saved()).details.dietary).toEqual([]);
+  });
+});
+
+test("a manager draft survives concurrent creates and compares overlapping renames", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    await page.goto(path);
+    await button("Manage labels").click();
+    await button("Add label · Event Attendance").click();
+    const name = page.getByLabel("Label name");
+    await name.fill("  ");
+    await button("Save").click();
+    await expect(name).toHaveAccessibleDescription(/Enter a name/);
+    await name.fill("Late Party");
+    await change(0, { action: "create", type: "general", name: "Relatives" });
+    await button("Save").click();
+    await expect(page.getByRole("alert")).toContainText("changed");
+    await expect(name).toHaveValue("Late Party");
+    await button("Save").click();
+    await button("Manage labels").click();
+    await expect(button("Rename · Relatives")).toBeVisible();
+    await button("Rename · Late Party").click();
+    await name.fill("Sunset");
+    const { id } = (await read()).catalog.labels.at(-1);
+    await change(2, { action: "rename", id, name: "Sunrise" });
+    await button("Save").click();
+    await expect(button("Save")).toBeDisabled();
+    await expect(page.getByRole("dialog")).toContainText("Sunrise");
+    await expect(name).toHaveValue("Sunset");
+    expect((await read()).catalog.version).toBe(3);
+    await button("Accept proposed changes").click();
+    await button("Save").click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await read()).catalog.labels.at(-1)).toMatchObject({
+      id,
+      name: "Sunset",
+    });
+  });
+});
+
+test("partner hiding and deleting labels cannot leave stale assignments on a new group", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "general", name: "Team" });
+    const { id } = (await read()).catalog.labels.at(-1);
+    await page.goto(path);
+    await page.getByRole("button", { name: "Add group" }).click();
+    for (const [name, value] of [
+      ["Group name", "Draft"],
+      ["Adults", "2"],
+      ["Children", "0"],
+    ]) {
+      await page.getByRole("textbox", { name }).fill(value);
+    }
+    await page.getByText("Attendance, labels and people").click();
+    await page.getByRole("checkbox", { name: /Team/ }).check();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await page.getByRole("spinbutton", { name: /Vegan/ }).fill("1");
+    await change(1, { action: "hide", id: "vegan", hidden: true });
+    const { removal } = await change(2, { action: "preview", id });
+    await change(2, {
+      action: "delete",
+      id,
+      preview: removal.preview,
+      confirmed: true,
+      replacements: [],
+    });
+    const save = page.getByRole("button", { name: "Save group" });
+    await save.click();
+    await expect(save).toBeDisabled();
+    await expect(page.getByRole("alert")).toContainText("Team");
+    await expect(page.getByRole("alert")).toContainText("Vegan × 1");
+    await expect(page.getByRole("checkbox", { name: /Team/ })).toHaveCount(0);
+    await expect(page.getByRole("spinbutton", { name: /Vegan/ })).toHaveCount(
+      0,
+    );
+    expect((await read()).items).toHaveLength(0);
+    await page.getByRole("button", { name: "Accept proposed changes" }).click();
+    await save.click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    expect((await read()).items[0].details).toEqual({
+      labels: ["dinner"],
+      people: [],
+      dietary: [],
+    });
+  });
+});
+
+test("every removal preview matches the saved group, quantities and people", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner, api, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    await change(0, { action: "create", type: "attendance", name: "Brunch" });
+    await change(1, { action: "create", type: "dietary", name: "Nut allergy" });
+    await change(2, { action: "create", type: "general", name: "Relatives" });
+    const [brunch, allergy, relatives] = (await read()).catalog.labels.slice(
+      -3,
+    );
+    const person = {
+      id: randomUUID(),
+      number: 1,
+      age: "adult",
+      name: "Synthetic adult",
+      labels: [allergy.id, relatives.id, "vegan"],
+    };
+    const details = {
+      labels: ["ceremony", "reception", "dance", brunch.id, relatives.id],
+      dietary: [
+        { id: allergy.id, count: 2 },
+        { id: "vegan", count: 1 },
+      ],
+      people: [person],
+    };
+    const created = await partner.request.post(api, {
+      headers: { origin: base },
+      data: { ...initial, details, catalogVersion: 3, requestId: randomUUID() },
+    });
+    expect(created.status()).toBe(201);
+    await page.goto(path);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const row = page.getByRole("rowheader").locator(".guest-summary");
+    const preview = page.getByRole("dialog").locator(".guest-summary");
+    await expect(row).not.toContainText("Full event");
+    await expect(row).toContainText("Nut allergy × 2");
+    for (const label of [brunch, allergy, relatives]) {
+      await expect(row).toContainText(label.name);
+      await button("Manage labels").click();
+      await button("Delete label · " + label.name).click();
+      await expect(preview).toContainText("Synthetic adult");
+      await expect(preview).not.toContainText("Unknown label");
+      await expect(preview).not.toContainText(label.name);
+      await expect(preview).not.toContainText(label.id);
+      if (label.type === "attendance") {
+        await expect(preview).not.toContainText("Full event");
+        await expect(preview).not.toContainText("Dinner");
+        await page.getByRole("checkbox", { name: /Dinner/ }).check();
+        await expect(preview).toContainText("Dinner");
+      }
+      await expect(preview).toContainText("Full event");
+      await expect(preview).toContainText("Vegan × 1");
+      const projected = await preview.textContent();
+      await button("Confirm deletion").click();
+      await expect(row).toHaveText(projected!);
+      const saved = (await read()).items[0].details;
+      expect(JSON.stringify(saved)).not.toContain(label.id);
+    }
+    expect((await read()).items[0].details).toEqual({
+      labels: ["ceremony", "reception", "dance", "dinner"],
+      dietary: [{ id: "vegan", count: 1 }],
+      people: [{ ...person, labels: ["vegan"] }],
+    });
+  });
+});
+
+test("grant and revoke require current event part review and explicit confirmation", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path, partner, api } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const toggle = page.getByRole("checkbox", { name: /Allow planners/ });
+    const dialog = page.getByRole("dialog");
+    const writes: unknown[] = [];
+    page.on("request", (r) => {
+      if (r.url().endsWith("/guests/labels") && r.method() === "POST")
+        writes.push(r.postDataJSON());
+    });
+    await change(0, { action: "create", type: "attendance", name: "Brunch" });
+    await page.goto(path);
+    for (const enabled of [true, false]) {
+      const title = enabled ? "Grant planner access" : "Revoke planner access";
+      const before = (await read()).catalog;
+      expect(before.plannerManagement).toBe(!enabled);
+      const unconfirmed = await partner.request.post(api + "/labels", {
+        headers: { origin: base },
+        data: {
+          expectedVersion: before.version,
+          change: { action: "grant", enabled },
+        },
+      });
+      expect(unconfirmed.status()).toBe(400);
+      await button("Manage labels").click();
+      const count = writes.length;
+      await toggle.click();
+      await expect(dialog).toHaveAccessibleName(title);
+      await expect(dialog).toHaveAccessibleDescription(
+        enabled
+          ? /will be able to create, rename and delete/
+          : /will lose permission to create, rename and delete/,
+      );
+      await expect(dialog).toContainText("Dinner");
+      await expect(dialog).toContainText("Brunch");
+      await button("Cancel").click();
+      await expect(toggle).toBeChecked({ checked: !enabled });
+      expect(writes).toHaveLength(count);
+      expect((await read()).catalog).toEqual(before);
+      await toggle.click();
+      if (!enabled) {
+        await change(before.version, {
+          action: "create",
+          type: "attendance",
+          name: "Tea",
+        });
+        await button(title).click();
+        await expect(page.getByRole("alert")).toContainText("changed");
+        await expect(button(title)).toHaveCount(0);
+        await expect(toggle).toBeChecked();
+        expect((await read()).catalog.plannerManagement).toBe(true);
+        await toggle.click();
+        await expect(dialog).toContainText("Tea");
+      }
+      const expectedVersion = (await read()).catalog.version;
+      await button(title).click();
+      await expect(dialog).toHaveCount(0);
+      expect(writes.at(-1)).toEqual({
+        expectedVersion,
+        change: { action: "grant", enabled, confirmed: true },
+      });
+      expect((await read()).catalog).toMatchObject({
+        plannerManagement: enabled,
+        version: expectedVersion + 1,
+      });
+    }
+  });
+});
+
+test("arrow and drag reorder offer undo tied to the saved catalog version", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, path } = directory;
+    const { read, change } = partnerLabels(directory);
+    const button = (name: string) =>
+      page.getByRole("button", { name, exact: true });
+    const undo = button("Undo reorder");
+    const original = ["ceremony", "reception", "dinner", "dance"];
+    const check = async (parts: string[], version: number) => {
+      const { catalog } = await read();
+      expect(catalog.version).toBe(version);
+      expect(
+        catalog.labels.slice(0, 4).map((l: { id: string }) => l.id),
+      ).toEqual(parts);
+    };
+    await page.goto(path);
+    await button("Manage labels").click();
+    await button("Move earlier · Dinner").click();
+    await expect(undo).toBeEnabled();
+    await check(["ceremony", "dinner", "reception", "dance"], 1);
+    await undo.click();
+    await expect(
+      page.getByText("Previous event order restored."),
+    ).toBeVisible();
+    await expect(undo).toHaveCount(0);
+    await check(original, 2);
+    await button("Manage labels").click();
+    const part = (name: string) =>
+      page
+        .getByRole("listitem")
+        .filter({ has: button("Move earlier · " + name) });
+    await part("Dance Party").dragTo(part("Ceremony"));
+    await expect(undo).toBeEnabled();
+    await check(["dance", "ceremony", "reception", "dinner"], 3);
+    const concurrent = ["dinner", "reception", "dance", "ceremony"];
+    await change(3, { action: "order", parts: concurrent });
+    await undo.click();
+    await expect(
+      page.locator(".guest-directory").getByRole("alert"),
+    ).toContainText("can no longer be restored");
+    await expect(undo).toHaveCount(0);
+    await check(concurrent, 4);
+  });
+});
+
+for (const [leave, decision] of [
+  ["Close", "Stay"],
+  ["Escape", "Discard"],
+  ["Back", "Discard"],
+  ["Back", "Stay"],
+] as const) {
+  test(`offline revoke requires a decision on ${leave} then respects ${decision}`, async ({
+    browser,
+  }) => {
+    await withDirectory(browser, async (directory) => {
+      const { page, path } = directory;
+      const { read, change } = partnerLabels(directory);
+      const button = (name: string) =>
+        page.getByRole("button", { name, exact: true });
+      const grant = { action: "grant", enabled: true, confirmed: true };
+      await change(0, grant);
+      // Enter directly so Back/Discard stays on the directory for inspection.
+      await page.evaluate((url) => location.replace(url), base + path);
+      await page.waitForURL(base + path);
+      expect(await page.evaluate(() => history.length)).toBe(1);
+      await button("Manage labels").click();
+      await page.getByRole("checkbox", { name: /Allow planners/ }).click();
+      await page.context().setOffline(true);
+      await button("Revoke planner access").click();
+      await expect(page.getByRole("alert")).toContainText("Offline");
+      const retries: unknown[] = [];
+      page.on("request", (request) => {
+        if (request.url().endsWith("/guests/labels"))
+          retries.push(request.postDataJSON());
+      });
+      if (leave === "Back") {
+        await expect
+          .poll(() => page.evaluate(() => history.state?.voworaUnsavedGuard))
+          .toBe(true);
+        await page.goBack();
+      } else if (leave === "Escape") await page.keyboard.press("Escape");
+      else await button("Close").click();
+      await expect(button("Stay")).toBeVisible();
+      if (leave === "Back") await expect(button("Stay")).toBeFocused();
+      await expect(button("Save")).toHaveCount(0);
+      await expect(page.getByText(/Discard the pending change/)).toBeVisible();
+
+      // A reconnect must not decide for the user while the prompt is open.
+      const stale = leave === "Back" && decision === "Stay";
+      if (stale) {
+        await change(1, { action: "create", type: "attendance", name: "Tea" });
+      } else if (leave !== "Escape") {
+        await page.context().setOffline(false);
+        await page.waitForFunction(() => navigator.onLine);
+      }
+      expect((await read()).catalog.plannerManagement).toBe(true);
+      expect(retries).toHaveLength(0);
+      await button(decision).click();
+      if (decision === "Stay") {
+        if (stale) {
+          await expect(page.getByRole("alert")).toContainText("Offline");
+          await page.context().setOffline(false);
+          await expect(page.getByRole("alert")).toContainText("changed");
+          await expect(button("Revoke planner access")).toHaveCount(0);
+          await expect(page.getByRole("dialog")).toContainText("Tea");
+          await button("Close").click();
+        }
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        expect(retries).toEqual([
+          { expectedVersion: 1, change: { ...grant, enabled: false } },
+        ]);
+        expect((await read()).catalog).toMatchObject({
+          plannerManagement: stale,
+          version: 2,
+        });
+      } else {
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+        await page.context().setOffline(false);
+        await expect(button("Manage labels")).toBeEnabled();
+        expect((await read()).catalog).toMatchObject({
+          plannerManagement: true,
+          version: 1,
+        });
+        expect(retries).toHaveLength(0);
+      }
+      await expect
+        .poll(() => page.evaluate(() => !!history.state?.voworaUnsavedGuard))
+        .toBe(false);
+    });
+  });
+}
