@@ -181,7 +181,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(18);
+      expect(journal.rowCount).toBe(19);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -310,6 +310,42 @@ describe("persistent migration workflow", () => {
         "DELETE FROM guest_activity WHERE group_id=$1",
       ])
         await expect(runtime.query(sql, [groupId])).rejects.toMatchObject({
+          code: "42501",
+        });
+      const decisionId = randomUUID();
+      await runtime.query(
+        "INSERT INTO decision_categories (wedding_id,id,position) VALUES ($1,'venue',0)",
+        [weddingId],
+      );
+      await runtime.query(
+        `INSERT INTO decisions (id,wedding_id,creator_actor_id,request_id,request_fingerprint,title,status,options,category_id,guest_group_id)
+        VALUES ($1,$2,$3,$4,$5,'Synthetic','open','[]','venue',$6)`,
+        [decisionId, weddingId, userId, randomUUID(), "a".repeat(64), groupId],
+      );
+      await runtime.query(
+        `INSERT INTO decision_history (wedding_id,decision_id,actor_id,version,occurred_at,current) VALUES ($1,$2,$3,1,now(),'{"status":"open"}')`,
+        [weddingId, decisionId, userId],
+      );
+      await runtime.query(
+        "UPDATE decisions SET status='deferred',version=2 WHERE id=$1",
+        [decisionId],
+      );
+      await expect(
+        runtime.query("UPDATE decisions SET status='decided' WHERE id=$1", [
+          decisionId,
+        ]),
+      ).rejects.toMatchObject({ code: "23514" });
+      for (const sql of [
+        "UPDATE decision_shares SET actor_id=actor_id WHERE wedding_id=$1",
+        "DELETE FROM decision_shares WHERE wedding_id=$1",
+        "UPDATE decision_categories SET wedding_id=wedding_id WHERE wedding_id=$1",
+        "UPDATE decisions SET creator_actor_id=creator_actor_id WHERE wedding_id=$1",
+        "UPDATE decisions SET request_fingerprint='x' WHERE wedding_id=$1",
+        "DELETE FROM decisions WHERE wedding_id=$1",
+        "UPDATE decision_history SET current='{}' WHERE wedding_id=$1",
+        "DELETE FROM decision_history WHERE wedding_id=$1",
+      ])
+        await expect(runtime.query(sql, [weddingId])).rejects.toMatchObject({
           code: "42501",
         });
       const contactId = "019a27f0-67b7-7000-8000-000000000050";

@@ -1,0 +1,209 @@
+import { and, eq, inArray, or } from "drizzle-orm";
+import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
+import {
+  decisionShareCommandSchema,
+  type DecisionShareCommand,
+} from "@vowora/contracts";
+import {
+  createOutboxEventEnvelope,
+  parseWeddingMembership,
+  type AuthorizedServerOperation,
+  type WeddingMembership,
+} from "@vowora/domain";
+import {
+  decisionShares as shares,
+  weddingMemberships as members,
+  weddingOrganizationStaffAssignments as staff,
+  user,
+} from "./schema.js";
+import {
+  assertAuthorizedRepositoryCall,
+  withAuthorizedTenantTransaction,
+} from "./tenant.js";
+import type { WeddingDatabase } from "./weddings.js";
+import { lockedMembers } from "./membership-locks.js";
+import {
+  DecisionError,
+  reader,
+  writer,
+  permits,
+  snapshot,
+} from "./decision-access.js";
+import { appendAuthorizedOutboxEvent } from "./audit-outbox.js";
+import { createUuidV7 } from "./uuid.js";
+
+async function manager<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+) {
+  if (member.role === "partner") return;
+  // The current membership loader checks the live access, staff assignment
+  // and restrictions. A planner must additionally hold the lead designation.
+  if (member.role === "planner" && permits(member, "edit")) {
+    const [lead] = await db
+      .select({ id: staff.id })
+      .from(staff)
+      .innerJoin(members, eq(members.id, staff.weddingMembershipId))
+      .where(
+        and(
+          eq(members.actorId, member.actorId),
+          eq(members.weddingId, member.weddingId),
+          eq(staff.status, "active"),
+          eq(staff.isLead, true),
+        ),
+      );
+    if (lead) return;
+  }
+  throw new DecisionError("denied");
+}
+const roles = ["helper", "coordinator", "read_only_guest"];
+async function overview<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  weddingId: string,
+  id: string,
+) {
+  const rows = await db
+    .select({
+      member: members,
+      name: user.name,
+      shared: shares.shared,
+      version: shares.version,
+    })
+    .from(members)
+    .innerJoin(user, eq(user.id, members.actorId))
+    .leftJoin(
+      shares,
+      and(
+        eq(shares.weddingId, members.weddingId),
+        eq(shares.actorId, members.actorId),
+        eq(shares.decisionId, id),
+      ),
+    )
+    .where(
+      and(
+        eq(members.weddingId, weddingId),
+        inArray(members.role, roles),
+        or(eq(members.status, "active"), eq(shares.shared, true)),
+      ),
+    )
+    .orderBy(members.id);
+  return {
+    members: rows.map(({ member, name, shared, version }) => {
+      const { actorId, role, status, accessExpiresAt, permissionOverrides } =
+        member;
+      const target = parseWeddingMembership({
+        actorId,
+        weddingId,
+        role,
+        status,
+        permissionOverrides,
+        accessExpiresAt: accessExpiresAt?.toISOString() ?? null,
+      });
+      const relationship = shared ? "explicitly_shared" : "workspace";
+      return {
+        actorId,
+        name,
+        version: version ?? 0,
+        shared: shared ?? false,
+        access: permits(target, "edit", "decisions", relationship)
+          ? "edit"
+          : permits(target, "view", "decisions", relationship)
+            ? "view"
+            : "none",
+      };
+    }),
+  };
+}
+
+export function decisionShares<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  operation: AuthorizedServerOperation,
+  id: string,
+  raw?: DecisionShareCommand,
+) {
+  const change =
+    raw === undefined ? undefined : decisionShareCommandSchema.parse(raw);
+  return withAuthorizedTenantTransaction(
+    change ? db : snapshot(db),
+    operation,
+    async (call) => {
+      const { actorId, activeWeddingId: weddingId } = call.authorization;
+      const tx = call.session;
+      if (!weddingId) throw new DecisionError("denied");
+      if (!change) {
+        assertAuthorizedRepositoryCall(call, {
+          area: "decisions",
+          action: "view",
+          visibility: "wedding_shared",
+          resource: { kind: "existing", id },
+        });
+        await manager(tx, (await reader(tx, actorId, weddingId)).member);
+      } else {
+        await manager(tx, await writer(call, { kind: "existing", id }));
+        const locked = await lockedMembers(
+          tx,
+          weddingId,
+          and(
+            eq(members.actorId, change.actorId),
+            inArray(members.role, roles),
+          )!,
+        );
+        const target = locked.values().next().value;
+        if (
+          !target ||
+          (change.shared &&
+            !permits(target, "view", "decisions", "explicitly_shared"))
+        )
+          throw new DecisionError("denied");
+        const [before] = await tx
+          .select()
+          .from(shares)
+          .where(
+            and(
+              eq(shares.weddingId, weddingId),
+              eq(shares.actorId, change.actorId),
+              eq(shares.decisionId, id),
+            ),
+          );
+        if ((before?.version ?? 0) !== change.expectedVersion)
+          throw new DecisionError("conflict");
+        if ((before?.shared ?? false) !== change.shared) {
+          const values = {
+            shared: change.shared,
+            version: change.expectedVersion + 1,
+          };
+          await tx
+            .insert(shares)
+            .values({
+              ...values,
+              actorId: change.actorId,
+              weddingId,
+              decisionId: id,
+            })
+            .onConflictDoUpdate({
+              target: [shares.weddingId, shares.actorId, shares.decisionId],
+              set: values,
+            });
+          // DEC-462–466. Delivery resolves the affected member, other partner
+          // and lead. Individual shares stay out of workspace activity.
+          await appendAuthorizedOutboxEvent(
+            call.authorization,
+            tx,
+            createOutboxEventEnvelope(call.authorization, {
+              eventId: createUuidV7(),
+              schemaVersion: 1,
+              eventType: "decision.share_changed",
+              occurredAt: new Date().toISOString(),
+              payload: {
+                decisionId: id,
+                memberActorId: change.actorId,
+                ...values,
+              },
+            }),
+          );
+        }
+      }
+      return overview(tx, weddingId, id);
+    },
+  );
+}

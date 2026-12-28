@@ -1711,6 +1711,7 @@ export const guestGroups = pgTable(
         weddingMemberships.actorId,
       ],
     }).onDelete("restrict"),
+    uniqueIndex("guest_groups_wedding_id_idx").on(t.weddingId, t.id),
     uniqueIndex("guest_groups_request_idx").on(
       t.weddingId,
       t.creatorActorId,
@@ -1762,5 +1763,170 @@ export const guestActivity = pgTable(
       t.groupId,
       t.version,
     ),
+  ],
+);
+
+export const decisionCategories = pgTable(
+  "decision_categories",
+  {
+    weddingId: uuid("wedding_id")
+      .notNull()
+      .references(() => weddings.id, { onDelete: "restrict" }),
+    id: text("id").notNull(),
+    name: text("name"),
+    position: integer("position"),
+    hidden: boolean("hidden").notNull().default(false),
+    expiresAt: timestamp("expires_at", { withTimezone: true }),
+    version: integer("version").notNull().default(1),
+  },
+  (t) => [
+    uniqueIndex("decision_categories_identity_idx").on(t.weddingId, t.id),
+    check(
+      "decision_categories_shape",
+      sql`${t.version}>0 and
+    (${t.name} is null or length(btrim(${t.name})) between 1 and 200) and
+    (case when ${t.id} in ('venue','budget','attire')
+      then ${t.expiresAt} is null and ${t.position} is not null and ${t.position} between 0 and 2
+      else ${t.name} is not null and ${t.position} is null and not ${t.hidden} end)`,
+    ),
+  ],
+);
+
+type DecisionFields = import("@vowora/contracts").DecisionFields;
+export const decisions = pgTable(
+  "decisions",
+  {
+    id: uuid("id").primaryKey().$defaultFn(createUuidV7),
+    weddingId: uuid("wedding_id").notNull(),
+    creatorActorId: uuid("creator_actor_id").notNull(),
+    requestId: uuid("request_id").notNull(),
+    requestFingerprint: text("request_fingerprint").notNull(),
+    version: integer("version").notNull().default(1),
+    title: text("title").notNull(),
+    status: text("status").$type<DecisionFields["status"]>().notNull(),
+    dueDate: date("due_date"),
+    reminderDate: date("reminder_date"),
+    options: jsonb("options").$type<string[]>().notNull(),
+    outcome: jsonb("outcome").$type<DecisionFields["outcome"]>(),
+    categoryId: text("category_id"),
+    restorableCategoryId: text("restorable_category_id"),
+    guestGroupId: uuid("guest_group_id"),
+  },
+  (t) => [
+    uniqueIndex("decisions_identity_idx").on(t.weddingId, t.id),
+    uniqueIndex("decisions_request_idx").on(
+      t.weddingId,
+      t.creatorActorId,
+      t.requestId,
+    ),
+    index("decisions_category_idx").on(t.weddingId, t.categoryId),
+    foreignKey({
+      name: "decisions_creator_fk",
+      columns: [t.weddingId, t.creatorActorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "decisions_guest_fk",
+      columns: [t.weddingId, t.guestGroupId],
+      foreignColumns: [guestGroups.weddingId, guestGroups.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "decisions_category_fk",
+      columns: [t.weddingId, t.categoryId],
+      foreignColumns: [decisionCategories.weddingId, decisionCategories.id],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "decisions_restore_fk",
+      columns: [t.weddingId, t.restorableCategoryId],
+      foreignColumns: [decisionCategories.weddingId, decisionCategories.id],
+    }).onDelete("restrict"),
+    check(
+      "decisions_shape",
+      sql`${t.version}>0 and length(btrim(${t.title})) between 1 and 200 and
+    ${t.status} in ('open','deferred','decided','cancelled') and
+    (${t.status} in ('open','deferred') or ${t.reminderDate} is null) and
+    (${t.categoryId} is null or ${t.restorableCategoryId} is null) and
+    jsonb_typeof(${t.options})='array' and jsonb_array_length(${t.options})<=100 and
+    (${t.status}='decided')=(${t.outcome} is not null) and
+    (${t.outcome} is null or (jsonb_typeof(${t.outcome})='object' and ${t.outcome} ?& array['kind','value','rationale']
+    and jsonb_typeof(${t.outcome}->'kind')='string' and jsonb_typeof(${t.outcome}->'value')='string'
+    and (jsonb_typeof(${t.outcome}->'rationale')='null' or (jsonb_typeof(${t.outcome}->'rationale')='string' and length(btrim(${t.outcome}->>'rationale')) between 1 and 4000))
+    and length(btrim(${t.outcome}->>'value')) between 1 and 200
+    and ((${t.outcome}->>'kind')='custom' or ((${t.outcome}->>'kind')='option' and ${t.options} ? (${t.outcome}->>'value')))))`,
+    ),
+  ],
+);
+
+export const decisionHistory = pgTable(
+  "decision_history",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    version: integer("version").notNull(),
+    occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    previous: jsonb("previous").$type<DecisionFields>(),
+    current: jsonb("current").$type<DecisionFields>().notNull(),
+  },
+  (t) => [
+    uniqueIndex("decision_history_version_idx").on(
+      t.weddingId,
+      t.decisionId,
+      t.version,
+    ),
+    foreignKey({
+      name: "decision_history_actor_fk",
+      columns: [t.weddingId, t.actorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "decision_history_record_fk",
+      columns: [t.weddingId, t.decisionId],
+      foreignColumns: [decisions.weddingId, decisions.id],
+    }).onDelete("restrict"),
+    check(
+      "decision_history_shape",
+      sql`${t.version}>0 and (${t.version}=1)=(${t.previous} is null) and jsonb_typeof(${t.current})='object'`,
+    ),
+  ],
+);
+
+// Explicit sharing selects a record within the member's existing area ceiling.
+// Keep its revision separate from the decision activity stream (DEC-463).
+export const decisionShares = pgTable(
+  "decision_shares",
+  {
+    weddingId: uuid("wedding_id").notNull(),
+    decisionId: uuid("decision_id").notNull(),
+    actorId: uuid("actor_id").notNull(),
+    shared: boolean("shared").notNull(),
+    version: integer("version").notNull(),
+  },
+  (t) => [
+    uniqueIndex("decision_shares_identity_idx").on(
+      t.weddingId,
+      t.actorId,
+      t.decisionId,
+    ),
+    foreignKey({
+      name: "decision_shares_actor_fk",
+      columns: [t.weddingId, t.actorId],
+      foreignColumns: [
+        weddingMemberships.weddingId,
+        weddingMemberships.actorId,
+      ],
+    }).onDelete("restrict"),
+    foreignKey({
+      name: "decision_shares_record_fk",
+      columns: [t.weddingId, t.decisionId],
+      foreignColumns: [decisions.weddingId, decisions.id],
+    }).onDelete("restrict"),
+    check("decision_shares_version", sql`${t.version}>0`),
   ],
 );

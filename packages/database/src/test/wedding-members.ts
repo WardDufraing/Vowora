@@ -57,7 +57,7 @@ export async function seed(database: TestDatabase) {
 
 export async function assignPlanner(
   db: TestDatabase,
-  area: "contacts" | "guests",
+  area: "contacts" | "guests" | "decisions",
   owner: string,
   targetWedding: string,
 ) {
