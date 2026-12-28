@@ -61,6 +61,7 @@ function GuestDirectory({
   const d = directoryMessages[locale];
   const [filter, setFilter] = useState(emptyFilter);
   const [panel, setPanel] = useState<string>();
+  const [panelRevision, setPanelRevision] = useState(0);
   const [changed, setChanged] = useState(false);
   const filtered = active(filter);
   const api = `/api/v1/weddings/${weddingId}/guests`;
@@ -79,8 +80,8 @@ function GuestDirectory({
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const number = new Intl.NumberFormat(locale);
-  const busy =
-    status === "loading" || status === "checking" || undoStatus === "pending";
+  const checking = status === "checking";
+  const busy = status === "loading" || checking || undoStatus === "pending";
   function load(page: string[], saved = false) {
     setStatus("loading");
     setSaved(saved);
@@ -166,6 +167,9 @@ function GuestDirectory({
       });
     }
     function recheck() {
+      // Even if a fast response is batched with the loading state, a fresh
+      // read must replace the detail and invalidate the last export count.
+      setPanelRevision((version) => version + 1);
       setStatus("checking");
       refresh();
     }
@@ -234,8 +238,15 @@ function GuestDirectory({
     }
   }
   function restoreFocus() {
-    const button = trigger.current;
-    if (button?.isConnected && !button.disabled) button.focus();
+    // A privacy check removes the rows while the session is verified.
+    // Reconnect to the same group and layout only if it still matches.
+    const original = trigger.current;
+    const button = original?.isConnected
+      ? original
+      : original?.id
+        ? document.getElementById(original.id)
+        : null;
+    if (button instanceof HTMLButtonElement && !button.disabled) button.focus();
     else (heading.current ?? document.getElementById("guest-denied"))?.focus();
   }
   function summary(group: GuestGroup) {
@@ -263,27 +274,30 @@ function GuestDirectory({
       setCursors([...cursors]);
     } else setPanel(target);
   }
-  function actions(group: GuestGroup) {
+  function actions(group: GuestGroup, layout: "table" | "mobile") {
+    const id = "guest-" + layout + "-" + group.id;
     return (
       <>
         <button
           type="button"
           className="button button--secondary"
           disabled={busy}
+          id={id + "-view"}
           aria-label={d.view + " " + group.name}
           onClick={(e) => openPanel(group.id, e.currentTarget)}
         >
           {d.view}
         </button>
-        {action(group)}
+        {action(group, id + "-edit")}
       </>
     );
   }
-  function action(group: GuestGroup | "new") {
+  function action(group: GuestGroup | "new", id?: string) {
     if (!results?.editable) return null;
     return (
       <button
         type="button"
+        id={id}
         className={
           group === "new"
             ? "button button--primary"
@@ -382,25 +396,31 @@ function GuestDirectory({
           <button onClick={() => load(cursors)}>{l.retry}</button>
         </>
       )}
-      {status !== "checking" && results && (
+      {results && (
         <>
-          <dl className="guest-totals" aria-live="polite">
-            {(["confirmed", "unconfirmed", "listed"] as const).map((key) => {
-              const counts = results.totals[key];
-              return (
-                <div key={key}>
-                  <dt>{l[key]}</dt>
-                  <dd>
-                    <strong>{number.format(counts.total)}</strong> {l.adults}{" "}
-                    {number.format(counts.adults)} · {l.children}{" "}
-                    {number.format(counts.children)}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-          <CategoryTotals results={results} locale={locale} />
+          {!checking && (
+            <dl className="guest-totals" aria-live="polite">
+              {(["confirmed", "unconfirmed", "listed"] as const).map((key) => {
+                const counts = results.totals[key];
+                return (
+                  <div key={key}>
+                    <dt>{l[key]}</dt>
+                    <dd>
+                      <strong>{number.format(counts.total)}</strong> {l.adults}{" "}
+                      {number.format(counts.adults)} · {l.children}{" "}
+                      {number.format(counts.children)}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          )}
+          <CategoryTotals
+            results={checking ? undefined : results}
+            locale={locale}
+          />
           <DirectoryFilters
+            checking={checking}
             catalog={results.catalog}
             locale={locale}
             filters={filter}
@@ -450,7 +470,7 @@ function GuestDirectory({
                         <td>{number.format(group.adults)}</td>
                         <td>{number.format(group.children)}</td>
                         <td>{group.confirmed ? l.confirmed : l.unconfirmed}</td>
-                        <td>{actions(group)}</td>
+                        <td>{actions(group, "table")}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -466,7 +486,7 @@ function GuestDirectory({
                       {l.adults} {number.format(group.adults)} · {l.children}{" "}
                       {number.format(group.children)}
                     </p>
-                    <div className="button-row">{actions(group)}</div>
+                    <div className="button-row">{actions(group, "mobile")}</div>
                   </article>
                 ))}
               </div>
@@ -499,6 +519,8 @@ function GuestDirectory({
       {panel && panel !== "preparing" && results && (
         <GuestPanel
           target={panel}
+          revision={panelRevision}
+          checking={checking}
           api={api}
           tag={tag}
           catalog={results.catalog}

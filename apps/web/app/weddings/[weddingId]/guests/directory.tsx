@@ -21,18 +21,24 @@ export function active(filters: GuestFilter) {
 
 export function DirectoryFilters({
   locale,
-  catalog,
-  filters,
+  catalog: source,
+  filters: selection,
+  checking = false,
   change,
 }: {
   locale: AppLocale;
   catalog: GuestCatalog;
   filters: GuestFilter;
+  checking?: boolean;
   change: (filters: GuestFilter) => void;
 }) {
   const d = directoryMessages[locale],
     l = guestMessages[locale];
   const search = useRef<HTMLInputElement>(null);
+  // Keep the search field and native disclosures mounted through a
+  // recheck, without rendering the previous private criteria or labels.
+  const filters = checking ? emptyFilter : selection;
+  const catalog = checking ? { ...source, labels: [] } : source;
   return (
     <div className="guest-filters">
       <div className="guest-toolbar">
@@ -41,6 +47,7 @@ export function DirectoryFilters({
           <input
             ref={search}
             type="search"
+            readOnly={checking}
             autoComplete="off"
             maxLength={200}
             value={filters.search}
@@ -50,6 +57,7 @@ export function DirectoryFilters({
         <label className="field">
           {l.status}
           <select
+            disabled={checking}
             value={String(filters.confirmed ?? "")}
             onChange={(e) =>
               change({
@@ -117,13 +125,13 @@ export function CategoryTotals({
   results,
 }: {
   locale: AppLocale;
-  results: GuestCollection;
+  results: GuestCollection | undefined;
 }) {
   const d = directoryMessages[locale],
     l = guestMessages[locale];
   const number = new Intl.NumberFormat(locale);
   const labels = new Map(
-    results.catalog.labels.map((label) => [label.id, label]),
+    results?.catalog.labels.map((label) => [label.id, label]),
   );
   return (
     <details className="guest-details">
@@ -131,6 +139,7 @@ export function CategoryTotals({
       <p>{d.scope}</p>
       {(["attendance", "dietary"] as const).map(
         (type) =>
+          results &&
           results[type].length > 0 && (
             <section key={type}>
               <h2>{labelMessages[locale][type]}</h2>

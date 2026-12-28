@@ -27,10 +27,20 @@ type PanelProps = {
 export function GuestPanel(
   props: PanelProps & {
     target: string;
+    checking: boolean;
+    revision: number;
     restoreFocus: () => void;
   },
 ) {
-  const { target, locale, close, restoreFocus } = props;
+  const { target, locale, close, restoreFocus, revision, checking } = props;
+  // Only the member's choices survive a recheck. The keyed panel body owns
+  // its read and result, so even a late response cannot restore old data.
+  const [options, setOptions] = useState<GuestExport>({
+    filters: props.filters,
+    catalogVersion: props.catalog.version,
+    format: "pdf",
+    includeCapacity: false,
+  });
   return (
     <Dialog.Root
       open
@@ -48,10 +58,26 @@ export function GuestPanel(
             restoreFocus();
           }}
         >
-          {target === "export" ? (
-            <ExportPreview {...props} />
+          {checking ? (
+            <>
+              <Dialog.Title>
+                {target === "export"
+                  ? directoryMessages[locale].preview
+                  : directoryMessages[locale].view}
+              </Dialog.Title>
+              <Dialog.Description role="status">
+                {guestMessages[locale].loading}
+              </Dialog.Description>
+            </>
+          ) : target === "export" ? (
+            <ExportPreview
+              key={revision}
+              {...props}
+              options={options}
+              setOptions={setOptions}
+            />
           ) : (
-            <GuestDetail {...props} id={target} />
+            <GuestDetail key={revision} {...props} id={target} />
           )}
           <Dialog.Close className="button button--secondary">
             {labelMessages[locale].close}
@@ -144,20 +170,18 @@ function GuestDetail({
 }
 
 function ExportPreview({
+  catalog,
   api,
   tag,
   locale,
-  catalog,
-  filters,
+  options,
+  setOptions,
   close,
-}: PanelProps) {
+}: PanelProps & {
+  options: GuestExport;
+  setOptions: (options: GuestExport) => void;
+}) {
   const d = directoryMessages[locale];
-  const [options, setOptions] = useState<GuestExport>({
-    filters,
-    catalogVersion: catalog.version,
-    format: "pdf",
-    includeCapacity: false,
-  });
   const [result, setResult] = useState<number | "loading" | "failed">();
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);

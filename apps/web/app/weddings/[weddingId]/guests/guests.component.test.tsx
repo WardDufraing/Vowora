@@ -837,6 +837,81 @@ it("cancels a stale preview check on return and never exposes a denied directory
   expect(document.body).not.toHaveTextContent(group.name);
 });
 
+it("aborts an in-flight export check on revalidation and ignores a late count", async () => {
+  const snapshot = () => Response.json({ data: directory, meta });
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(snapshot())
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(
+      Response.json({ data: { matchingGroups: 0 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const d = directoryMessages.en;
+  fireEvent.click(await screen.findByText(d.preview));
+  const check = await screen.findByRole("button", { name: d.check });
+  fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+  fireEvent.click(check);
+  expect(check).toBeDisabled();
+  fireEvent(window, new Event("focus"));
+  const next = await screen.findByRole("button", { name: d.check });
+  expect(next).toBeEnabled();
+  expect(fetch.mock.calls[2][1].signal.aborted).toBe(true);
+  expect(screen.getByRole("checkbox", { name: d.capacity })).toBeChecked();
+  fireEvent.click(next);
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 0"),
+  );
+  await act(async () =>
+    finish(Response.json({ data: { matchingGroups: 1 }, meta })),
+  );
+  expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 0");
+});
+
+it("discards a delayed detail response even after the group leaves the directory selection", async () => {
+  let finish!: (response: Response) => void;
+  const detail = (name: string) =>
+    Response.json({
+      data: { ...group, name, catalog: { labels: [], version: 0 } },
+      meta,
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ data, meta }))
+    .mockResolvedValueOnce(detail("Updated"));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(
+    (
+      await screen.findAllByRole("button", { name: /View details Synthetic/ })
+    )[0],
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent(window, new Event("focus"));
+  await screen.findByRole("dialog", { name: "Updated" });
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  expect(fetch.mock.calls[3][0]).toBe(fetch.mock.calls[1][0]);
+  await act(async () => finish(detail("Outdated")));
+  expect(screen.getByRole("dialog")).toHaveAccessibleName("Updated");
+  expect(document.body).not.toHaveTextContent("Outdated");
+});
+
 it.each(["manager", "editor"])(
   "keeps the %s draft on connection failure but closes it on revocation",
   async (view) => {

@@ -1518,6 +1518,95 @@ for (const [leave, decision] of [
   });
 }
 
+test("mobile rechecks refresh details, invalidate export counts and preserve directory context", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ page, partner, path, api }) => {
+    const headers = { origin: base };
+    const created = await partner.request.post(api, {
+      headers,
+      data: { ...initial, requestId: randomUUID() },
+    });
+    expect(created.status()).toBe(201);
+    const url = api + "/" + (await created.json()).data.id;
+    const update = async (
+      version: number,
+      adults: number,
+      confirmed: boolean,
+    ) => {
+      const response = await partner.request.patch(url, {
+        headers,
+        data: { ...initial, adults, confirmed, expectedVersion: version },
+      });
+      expect(response.status()).toBe(200);
+    };
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const dialog = page.getByRole("dialog");
+    const detail = page.getByRole("button", { name: /View details Synthetic/ });
+    const focus = async () => {
+      const read = page.waitForResponse((response) =>
+        [base + api, base + api + "/filter"].includes(response.url()),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      expect((await read).status()).toBe(200);
+    };
+
+    await detail.click();
+    await expect(dialog).toContainText("Unconfirmed · Adults 2 · Children 1");
+    await update(1, 8, true);
+    await focus();
+    await expect(dialog).toContainText("Confirmed · Adults 8 · Children 1");
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeFocused();
+    await expect(page.locator(".guest-totals")).toContainText(/Confirmed\s*9/);
+
+    const search = page.getByRole("searchbox");
+    await search.fill("Synthetic");
+    await expect(detail).toBeVisible();
+    await page.getByText("Totals by event and dietary requirement").click();
+    await page.getByText("Filter by label").click();
+    await search.focus();
+    await focus();
+    await expect(detail).toBeVisible();
+    await expect(search).toHaveValue("Synthetic");
+    await expect(search).toBeFocused();
+    await expect(page.locator(".guest-categories").first()).toBeVisible();
+    await expect(page.locator(".guest-filter[open]")).toBeVisible();
+
+    await page
+      .getByRole("combobox", { name: "Confirmation" })
+      .selectOption("true");
+    await detail.click();
+    await expect(dialog).toContainText("Confirmed · Adults 8");
+    await update(2, 4, false);
+    await focus();
+    await expect(dialog).toContainText("Unconfirmed · Adults 4 · Children 1");
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("No groups match these filters."),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Export preview" }).click();
+    const status = dialog.getByRole("combobox", { name: "Confirmation" });
+    const format = dialog.getByRole("combobox", { name: "File format" });
+    await status.selectOption("false");
+    await format.selectOption("xlsx");
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 1");
+    await update(3, 5, true);
+    await focus();
+    await expect(check).toBeEnabled();
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+    await expect(status).toHaveValue("false");
+    await expect(format).toHaveValue("xlsx");
+    await expect(dialog.getByRole("searchbox")).toHaveValue("Synthetic");
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 0");
+  });
+});
+
 test("mobile name search, combined filters, private cursors, detail focus and per-export preview", async ({
   browser,
 }) => {
