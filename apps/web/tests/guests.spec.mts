@@ -11,7 +11,7 @@ import {
   parseTestMigrationConfig,
   withIsolatedTestSchema,
 } from "@vowora/database/testing";
-import { base, weddingBrowser } from "./support/wedding-browser.mjs";
+import { weddingBrowser } from "./support/wedding-browser.mjs";
 
 test("guest totals, confirmation, conflict recovery and current access from the workspace", async ({
   browser,
@@ -28,7 +28,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
     config,
     randomUUID(),
     async ({ client, schemaName }) => {
-      const { contexts, identities, weddingId, foreignWeddingId, close } =
+      const { base, contexts, identities, weddingId, foreignWeddingId, close } =
         await weddingBrowser(
           browser,
           config.connectionString,
@@ -271,21 +271,22 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             expect(await response.text()).not.toContain(name);
           }
         }
-        const setView = async (allow: boolean) =>
+        const setView = async (allow: boolean, downloads = false) =>
           client.query(
             "update wedding_memberships set permission_overrides=$1::jsonb,permission_scope_version=permission_scope_version+1 where id=$2",
             [
               JSON.stringify(
-                allow
-                  ? [
-                      {
-                        area: "guests",
-                        action: "view",
-                        effect: "allow",
-                        scope: "workspace",
-                      },
-                    ]
-                  : [],
+                (allow
+                  ? downloads
+                    ? ["view", "download_export"]
+                    : ["view"]
+                  : []
+                ).map((action) => ({
+                  area: "guests",
+                  action,
+                  effect: "allow",
+                  scope: "workspace",
+                })),
               ),
               identities[2].membershipId,
             ],
@@ -300,6 +301,85 @@ test("guest totals, confirmation, conflict recovery and current access from the 
         expect(
           (await helper.request.patch(url, { headers, data: patch })).status(),
         ).toBe(403);
+        await test.step("Recheck a bare directory and verify export access before opening a preview", async () => {
+          const preview = viewer.getByRole("button", {
+            name: "Export preview",
+          });
+          const categories = viewer.getByText(
+            "Totals by event and dietary requirement",
+          );
+          await setView(true, true);
+          await viewer.reload();
+          await expect(preview).toBeEnabled();
+          await expect(categories).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await setView(false);
+          expect((await helper.request.get(api)).status()).toBe(403);
+          await viewer.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect(
+            viewer.getByText("These guests are unavailable."),
+          ).toBeVisible();
+          await expect(categories).toHaveCount(0);
+          await expect(
+            viewer.locator(".guest-totals, .guest-categories"),
+          ).toHaveCount(0);
+          await expect(preview).toHaveCount(0);
+          expect(await viewer.content()).not.toContain(name);
+
+          await setView(true, true);
+          await viewer.reload();
+          await expect(preview).toBeEnabled();
+          await setView(true);
+          await preview.click();
+          await expect(
+            viewer.getByText(/Access or labels changed/),
+          ).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await expect(preview).toHaveCount(0);
+          await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
+        });
+        await test.step("Recheck open details and export preparation as permission changes", async () => {
+          const preview = viewer.getByRole("button", {
+            name: "Export preview",
+          });
+          await expect(preview).toHaveCount(0);
+          const data = {
+            catalogVersion: 0,
+            filters: { labels: [], search: name },
+            includeCapacity: false,
+            format: "pdf",
+          };
+          for (const context of [helper, foreign]) {
+            const denied = await context.request.post(api + "/export-preview", {
+              headers,
+              data,
+            });
+            expect(denied.status()).toBe(403);
+            expect(await denied.text()).not.toContain(name);
+          }
+          await viewer.getByRole("button", { name: /View details/ }).click();
+          await expect(viewer.getByRole("dialog")).toHaveAccessibleName(name);
+          await setView(false);
+          await viewer.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect(
+            viewer.getByText("These guests are unavailable."),
+          ).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          expect(await viewer.content()).not.toContain(name);
+          await setView(true, true);
+          await viewer.reload();
+          await preview.click();
+          const check = viewer.getByRole("button", { name: "Check selection" });
+          await expect(check).toBeVisible();
+          await setView(true);
+          await check.click();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
+          await expect(preview).toHaveCount(0);
+          await expect(
+            viewer.getByRole("button", { name: /Edit group/ }),
+          ).toHaveCount(0);
+        });
         await viewer.goto("/weddings/" + weddingId + "/dashboard");
         await setView(false);
         await viewer.goBack();
@@ -315,6 +395,14 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           const prompt = direct.getByRole("dialog", {
             name: "Unsaved changes",
           });
+          const onGuardEntry = () =>
+            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
+          const guardedBack = async () => {
+            await expect.poll(onGuardEntry).toBe(true);
+            await direct.goBack();
+            await expect(prompt).toBeVisible();
+            expect(await onGuardEntry()).toBe(true);
+          };
           const fillGroup = async (label: string) => {
             await open.click();
             await direct
@@ -329,7 +417,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           const childCount = direct.getByRole("textbox", { name: "Children" });
           await expect(childCount).toBeFocused();
           for (const action of ["Stay", "Escape"]) {
-            await direct.goBack();
+            await guardedBack();
             await expect(
               prompt.getByRole("button", { name: "Save", exact: true }),
             ).toBeFocused();
@@ -339,30 +427,34 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             await expect(prompt).toHaveCount(0);
             await expect(childCount).toBeFocused();
           }
+          const online = () => direct.evaluate(() => navigator.onLine);
           let writes = 0;
           await owner.setOffline(true);
           try {
+            await expect.poll(online).toBe(false);
             await direct.getByRole("button", { name: "Save group" }).click();
             await expect(direct.getByRole("alert")).toContainText("Offline");
             direct.on("request", (request) => {
               if (request.method() === "POST" && request.url() === base + api)
                 writes++;
             });
-            await direct.goBack();
+            await guardedBack();
             await prompt.getByRole("button", { name: "Discard" }).click();
             await expect(prompt).toHaveCount(0);
             await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect.poll(onGuardEntry).toBe(false);
           } finally {
             await owner.setOffline(false);
           }
-          await direct.waitForFunction(() => navigator.onLine);
+          await expect.poll(online).toBe(true);
+          await expect(open).toBeEnabled();
           const groups = async () =>
             (await (await partner.request.get(api)).json()).data.items;
           expect(await groups()).toEqual([expect.objectContaining({ name })]);
           expect(writes).toBe(0);
 
           await fillGroup("Saved group");
-          await direct.goBack();
+          await guardedBack();
           await prompt
             .getByRole("button", { name: "Save", exact: true })
             .click();
@@ -380,22 +472,20 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             expect.objectContaining({ name }),
           ]);
           expect(writes).toBe(1);
-          const onGuardEntry = () =>
-            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
           await expect.poll(onGuardEntry).toBe(false);
           const editSaved = direct.getByRole("button", {
             name: /Edit group.*Saved group/,
           });
           await editSaved.click();
           await direct.getByRole("textbox", { name: "Adults" }).fill("3");
-          await expect.poll(onGuardEntry).toBe(true);
-          await direct.goBack();
+          await guardedBack();
           await prompt.getByRole("button", { name: "Stay" }).click();
           await expect(
             direct.getByRole("textbox", { name: "Adults" }),
           ).toBeFocused();
           await direct.getByRole("button", { name: "Save group" }).click();
           await expect(direct.getByRole("dialog")).toHaveCount(0);
+          await expect.poll(onGuardEntry).toBe(false);
           const [savedGroup] = await groups();
           expect(savedGroup).toMatchObject({
             name: "Saved group",
@@ -424,9 +514,10 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             await expect(direct.getByRole("alert")).toContainText(
               "Adults 10 · Children 2 · Confirmed",
             );
-            await direct.goBack();
+            await guardedBack();
             await prompt.getByRole("button", { name: "Discard" }).click();
             await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect.poll(onGuardEntry).toBe(false);
             await expect(
               direct.getByRole("row", { name: /Saved group/ }),
             ).toHaveAccessibleName(/Saved group 10 2 Confirmed/);
@@ -487,6 +578,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
 });
 
 type Directory = {
+  base: string;
   page: Page;
   partner: BrowserContext;
   path: string;
@@ -507,7 +599,7 @@ async function withDirectory(
     config,
     randomUUID(),
     async ({ client, schemaName }) => {
-      const { contexts, weddingId, close } = await weddingBrowser(
+      const { base, contexts, weddingId, close } = await weddingBrowser(
         browser,
         config.connectionString,
         client,
@@ -517,13 +609,36 @@ async function withDirectory(
         const [owner, partner] = contexts;
         const path = `/weddings/${weddingId}/guests`;
         const api = "/api/v1" + path;
-        await run({ page: await owner.newPage(), partner, path, api });
+        await run({ base, page: await owner.newPage(), partner, path, api });
       } finally {
         await close();
       }
     },
   );
 }
+
+test("a failed overlapping fixture leaves only the original wedding server available", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (first) => {
+    let secondBase = "";
+    await expect(
+      withDirectory(browser, async (second) => {
+        secondBase = second.base;
+        expect(second.base).not.toBe(first.base);
+        expect((await second.partner.request.get(second.api)).status()).toBe(
+          200,
+        );
+        expect((await second.partner.request.get(first.api)).status()).toBe(
+          403,
+        );
+        throw new Error("Interrupted scenario");
+      }),
+    ).rejects.toThrow("Interrupted scenario");
+    await expect(fetch(secondBase)).rejects.toThrow();
+    expect((await first.partner.request.get(first.api)).status()).toBe(200);
+  });
+});
 
 const initial = {
   name: "Synthetic household",
@@ -548,7 +663,13 @@ async function loseResponse(page: Page, url: string, method: "PATCH" | "POST") {
   await expect(page.getByRole("alert")).toContainText("Offline");
 }
 
-async function draftConfirmation({ page, partner, path, api }: Directory) {
+async function draftConfirmation({
+  base,
+  page,
+  partner,
+  path,
+  api,
+}: Directory) {
   const created = await partner.request.post(api, {
     headers: { origin: base },
     data: { ...initial, requestId: randomUUID() },
@@ -564,6 +685,44 @@ async function draftConfirmation({ page, partner, path, api }: Directory) {
   await confirmed.check();
   return { url, saved, confirmed };
 }
+
+test("returning offline preserves a dirty editor and Back guard until the session is denied", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { base, page, partner, api } = directory;
+    await draftConfirmation(directory);
+    const field = page.getByRole("textbox", { name: "Group name" });
+    await field.fill("Private draft");
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.context().setOffline(true);
+    await focus();
+    await expect(field).toHaveValue("Private draft");
+    const read = page.waitForResponse(
+      (response) =>
+        response.url() === base + api && response.request().method() === "GET",
+    );
+    await page.context().setOffline(false);
+    expect((await read).status()).toBe(200);
+    await expect(field).toHaveValue("Private draft");
+    await page.goBack();
+    await expect(
+      page.getByRole("dialog", { name: "Unsaved changes" }),
+    ).toBeVisible();
+
+    // Even another authorized member cannot inherit this tab's drafts.
+    await page.context().addCookies(await partner.cookies(base));
+    await focus();
+    await expect(page.getByText("These guests are unavailable.")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => !!history.state?.voworaUnsavedGuard))
+      .toBe(false);
+    expect(await page.content()).not.toContain("Private draft");
+    expect(await page.content()).not.toContain(initial.name);
+  });
+});
 
 async function interruptConfirmation(directory: Directory) {
   const { url, saved, confirmed } = await draftConfirmation(directory);
@@ -615,7 +774,7 @@ test("reconnecting after a lost response protects a partner's reversal", async (
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { url, saved, confirmed } = await interruptConfirmation(directory);
     const reversal = await partner.request.patch(url, {
       headers: { origin: base },
@@ -642,7 +801,7 @@ test("a lost automatic retry keeps confirmation pending across a matching read",
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { url, saved, confirmed } = await draftConfirmation(directory);
     const adults = page.getByRole("textbox", { name: "Adults" });
     const children = page.getByRole("textbox", { name: "Children" });
@@ -715,7 +874,7 @@ for (const method of ["PATCH", "POST"] as const) {
       " response refreshes totals without replaying the write",
     async ({ browser }) => {
       await withDirectory(browser, async (directory) => {
-        const { page, path, api, partner } = directory;
+        const { base, page, path, api, partner } = directory;
         let writes = 0;
         page.on("request", (request) => {
           if (
@@ -772,7 +931,7 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
   browser,
 }) => {
   test.setTimeout(90_000);
-  await withDirectory(browser, async ({ page, api, path, partner }) => {
+  await withDirectory(browser, async ({ base, page, api, path, partner }) => {
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
     const manage = () => button("Manage labels").click();
@@ -883,7 +1042,7 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
   });
 });
 
-function partnerLabels({ api, partner }: Directory) {
+function partnerLabels({ base, api, partner }: Directory) {
   const read = async () => (await (await partner.request.get(api)).json()).data;
   const change = async (expectedVersion: number, change: object) => {
     const result = await partner.request.post(api + "/labels", {
@@ -899,7 +1058,7 @@ test("a concurrent new allergy and person survive an attendance save", async ({
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { read, change } = partnerLabels(directory);
     const { url, saved, confirmed } = await draftConfirmation(directory);
     await confirmed.uncheck();
@@ -1127,7 +1286,7 @@ test("every removal preview matches the saved group, quantities and people", asy
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner, api, path } = directory;
+    const { base, page, partner, api, path } = directory;
     const { read, change } = partnerLabels(directory);
     await change(0, { action: "create", type: "attendance", name: "Brunch" });
     await change(1, { action: "create", type: "dietary", name: "Nut allergy" });
@@ -1196,7 +1355,7 @@ test("grant and revoke require current event part review and explicit confirmati
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, path, partner, api } = directory;
+    const { base, page, path, partner, api } = directory;
     const { read, change } = partnerLabels(directory);
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
@@ -1323,7 +1482,7 @@ for (const [leave, decision] of [
     browser,
   }) => {
     await withDirectory(browser, async (directory) => {
-      const { page, path } = directory;
+      const { base, page, path } = directory;
       const { read, change } = partnerLabels(directory);
       const button = (name: string) =>
         page.getByRole("button", { name, exact: true });
@@ -1346,7 +1505,7 @@ for (const [leave, decision] of [
       if (leave === "Back") {
         await expect
           .poll(() => page.evaluate(() => history.state?.voworaUnsavedGuard))
-          .toBe(true);
+          .toEqual(expect.any(String));
         await page.goBack();
       } else if (leave === "Escape") await page.keyboard.press("Escape");
       else await button("Close").click();
@@ -1399,3 +1558,403 @@ for (const [leave, decision] of [
     });
   });
 }
+
+test("Back after accepting a dirty reload returns to the current draft and its field", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ page, path }) => {
+    await page.goto(path);
+    const add = page.getByRole("button", { name: "Add group" });
+    const children = page.getByRole("textbox", { name: "Children" });
+    const marker = () => page.evaluate(() => history.state?.voworaUnsavedGuard);
+    await add.click();
+    await children.fill("1");
+    await expect.poll(marker).toEqual(expect.any(String));
+    const before = await marker();
+    const dialog = page.waitForEvent("dialog");
+    const reload = page.reload();
+    const confirm = await dialog;
+    expect(confirm.type()).toBe("beforeunload");
+    await confirm.accept();
+    await reload;
+    await add.click();
+    await children.fill("2");
+    await expect(children).toBeFocused();
+    await expect
+      .poll(async () => {
+        const value = await marker();
+        return typeof value === "string" && value !== before;
+      })
+      .toBe(true);
+    const current = await marker();
+    await page.goBack();
+    const stay = page.getByRole("button", { name: "Stay" });
+    await expect(stay).toBeVisible();
+    await stay.click();
+    await expect(children).toBeFocused();
+    await expect(children).toHaveValue("2");
+    expect(current).not.toEqual(before);
+    expect(await marker()).toBe(current);
+  });
+});
+
+test("mobile keyboard focus survives private filter and export checks unless the member moves it", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ base, page, path, api }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const recheck = async () => {
+      const read = page.waitForResponse(base + api);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      expect((await read).status()).toBe(200);
+      await expect(page.locator(".guest-totals")).toBeVisible();
+    };
+    const confirmation = page.getByRole("combobox", { name: "Confirmation" });
+    const vegan = page.getByRole("checkbox", { name: /Vegan/ });
+    await page.getByText("Filter by label").click();
+    for (const control of [confirmation, vegan]) {
+      await control.focus();
+      await recheck();
+      await expect(control).toBeFocused();
+    }
+    await page.getByRole("button", { name: "Export preview" }).click();
+    const dialog = page.getByRole("dialog");
+    const format = dialog.getByRole("combobox", { name: "File format" });
+    const capacity = dialog.getByRole("checkbox", { name: /capacity/ });
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await dialog.getByText("Filter by label").click();
+    await format.selectOption("xlsx");
+    await capacity.check();
+    await confirmation.selectOption("true");
+    await vegan.check();
+    for (const control of [format, capacity, confirmation, vegan, check]) {
+      await control.focus();
+      await recheck();
+      await expect(control).toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 0");
+    await expect(check).toBeFocused();
+    await page.keyboard.press("Tab");
+    const close = dialog.getByRole("button", { name: "Close" });
+    await expect(close).toBeFocused();
+
+    await vegan.focus();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      base + api,
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    try {
+      await expect(check).toBeDisabled();
+      await expect(vegan).toHaveCount(0);
+      await expect(confirmation).toHaveValue("");
+      await expect(format).toHaveValue("pdf");
+      await expect(capacity).not.toBeChecked();
+      await close.focus();
+    } finally {
+      release();
+    }
+    await expect(vegan).toBeChecked();
+    await expect(close).toBeFocused();
+    await expect(confirmation).toHaveValue("true");
+    await expect(format).toHaveValue("xlsx");
+    await expect(capacity).toBeChecked();
+  });
+});
+
+test("mobile rechecks refresh details, invalidate export counts and preserve directory context", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ base, page, partner, path, api }) => {
+    const headers = { origin: base };
+    const created = await partner.request.post(api, {
+      headers,
+      data: { ...initial, requestId: randomUUID() },
+    });
+    expect(created.status()).toBe(201);
+    const url = api + "/" + (await created.json()).data.id;
+    const update = async (
+      version: number,
+      adults: number,
+      confirmed: boolean,
+    ) => {
+      const response = await partner.request.patch(url, {
+        headers,
+        data: { ...initial, adults, confirmed, expectedVersion: version },
+      });
+      expect(response.status()).toBe(200);
+    };
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const dialog = page.getByRole("dialog");
+    const detail = page.getByRole("button", { name: /View details Synthetic/ });
+    const focus = async () => {
+      const read = page.waitForResponse((response) =>
+        [base + api, base + api + "/filter"].includes(response.url()),
+      );
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      expect((await read).status()).toBe(200);
+    };
+
+    await detail.click();
+    await expect(dialog).toContainText("Unconfirmed · Adults 2 · Children 1");
+    await update(1, 8, true);
+    await focus();
+    await expect(dialog).toContainText("Confirmed · Adults 8 · Children 1");
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeFocused();
+    await expect(page.locator(".guest-totals")).toContainText(/Confirmed\s*9/);
+
+    const search = page.getByRole("searchbox");
+    await search.fill("Synthetic");
+    await expect(detail).toBeVisible();
+    await page.getByText("Totals by event and dietary requirement").click();
+    await page.getByText("Filter by label").click();
+    await search.focus();
+    await focus();
+    await expect(detail).toBeVisible();
+    await expect(search).toHaveValue("Synthetic");
+    await expect(search).toBeFocused();
+    await expect(page.locator(".guest-categories").first()).toBeVisible();
+    await expect(page.locator(".guest-filter[open]")).toBeVisible();
+
+    await page
+      .getByRole("combobox", { name: "Confirmation" })
+      .selectOption("true");
+    await detail.click();
+    await expect(dialog).toContainText("Confirmed · Adults 8");
+    await update(2, 4, false);
+    await focus();
+    await expect(dialog).toContainText("Unconfirmed · Adults 4 · Children 1");
+    await page.keyboard.press("Escape");
+    await expect(
+      page.getByText("No groups match these filters."),
+    ).toBeVisible();
+
+    await page.getByRole("button", { name: "Export preview" }).click();
+    const status = dialog.getByRole("combobox", { name: "Confirmation" });
+    const format = dialog.getByRole("combobox", { name: "File format" });
+    await status.selectOption("false");
+    await format.selectOption("xlsx");
+    const previewSearch = dialog.getByRole("searchbox");
+    await dialog.getByText("Filter by label").click();
+    await previewSearch.fill("household");
+    await focus();
+    await expect(previewSearch).toHaveValue("household");
+    await expect(previewSearch).toBeFocused();
+    await expect(dialog.locator(".guest-filter[open]")).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(status).toBeFocused();
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 1");
+    await update(3, 5, true);
+    await focus();
+    await expect(check).toBeEnabled();
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+    await expect(status).toHaveValue("false");
+    await expect(format).toHaveValue("xlsx");
+    await expect(previewSearch).toHaveValue("household");
+    await expect(dialog.locator(".guest-filter[open]")).toBeVisible();
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 0");
+  });
+});
+
+test("mobile name search, combined filters, private cursors, detail focus and per-export preview", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  await withDirectory(browser, async ({ base, page, partner, path, api }) => {
+    const headers = { origin: base };
+    const details = {
+      labels: ["dinner", "ceremony"],
+      dietary: [
+        { id: "vegan", count: 2 },
+        { id: "vegetarian", count: 3 },
+      ],
+      people: [
+        {
+          id: randomUUID(),
+          age: "adult",
+          number: 1,
+          name: "Match guest",
+          labels: ["vegan"],
+        },
+      ],
+    };
+    for (const [name, confirmed] of [
+      ["Alpha", true],
+      ["Beta", false],
+      ["Match group", true],
+    ] as const) {
+      const response = await partner.request.post(api, {
+        headers,
+        data: {
+          ...initial,
+          name,
+          confirmed,
+          requestId: randomUUID(),
+          catalogVersion: 0,
+          details,
+        },
+      });
+      expect(response.status()).toBe(201);
+    }
+    const filters = {
+      search: "match",
+      confirmed: true,
+      labels: ["vegan", "dinner"],
+    };
+    const first = await partner.request.post(api + "/filter?limit=1", {
+      headers,
+      data: filters,
+    });
+    expect(first.headers()["cache-control"]).toContain("no-store");
+    const { data } = await first.json();
+    expect(data.matchingGroups).toBe(2);
+    expect(data.items[0].name).toBe("Alpha");
+    const cursor = data.nextCursor;
+    expect(
+      Buffer.from(cursor.split(".")[0], "base64url").toString(),
+    ).not.toMatch(/match|vegan|dinner|guest/i);
+    const next = api + "/filter?limit=1&cursor=" + encodeURIComponent(cursor);
+    for (const patch of [
+      { search: "Match guest" },
+      { confirmed: false },
+      { labels: [] },
+    ]) {
+      expect(
+        (
+          await partner.request.post(next, {
+            headers,
+            data: { ...filters, ...patch },
+          })
+        ).status(),
+      ).toBe(400);
+    }
+    expect(
+      (
+        await (
+          await partner.request.post(next, { headers, data: filters })
+        ).json()
+      ).data.items[0].name,
+    ).toBe("Match group");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const search = page.getByRole("searchbox");
+    await search.pressSequentially("mAtCh");
+    await expect(page.getByText("Matching groups · 3")).toBeVisible();
+    await expect(search).toBeFocused();
+    await page
+      .getByRole("combobox", { name: "Confirmation" })
+      .selectOption("true");
+    await page.getByText("Filter by label").click();
+    await page.getByRole("checkbox", { name: /Vegan/ }).check();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await expect(page.getByText("Matching groups · 2")).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByRole("article").first().locator("mark")).toHaveText(
+      "Match guest",
+    );
+    await page.getByText("Totals by event and dietary requirement").click();
+    const counts = page.locator(".guest-categories");
+    await expect(counts.first()).toContainText(
+      /Dinner[\s\S]*Confirmed 6 · Adults 4 · Children 2[\s\S]*Unconfirmed 3/,
+    );
+    await expect(counts.last()).toContainText(
+      /Vegan[\s\S]*All listed 6[\s\S]*Vegetarian[\s\S]*All listed 9/,
+    );
+    await expect(page.locator(".guest-totals")).toContainText(/All listed\s*9/);
+    const detail = page.getByRole("button", { name: /View details Alpha/ });
+    await detail.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toHaveAccessibleName("Alpha");
+    await expect(dialog.locator("mark")).toHaveText("Match guest");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeFocused();
+    await expect(search).toHaveValue("mAtCh");
+    const preview = page.getByRole("button", { name: "Export preview" });
+    await preview.click();
+    await expect(dialog.getByRole("searchbox")).toHaveValue("mAtCh");
+    await expect(
+      dialog.getByRole("combobox", { name: "Confirmation" }),
+    ).toHaveValue("true");
+    await dialog
+      .getByRole("combobox", { name: "File format" })
+      .selectOption("xlsx");
+    await dialog.getByRole("checkbox", { name: /capacity/ }).check();
+    const pending = page.waitForRequest((r) =>
+      r.url().endsWith("/export-preview"),
+    );
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await check.click();
+    expect((await pending).postDataJSON()).toEqual({
+      format: "xlsx",
+      includeCapacity: true,
+      catalogVersion: 0,
+      filters: { ...filters, search: "mAtCh" },
+    });
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 2");
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await dialog
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 3");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(preview).toBeFocused();
+    await expect(search).toHaveValue("mAtCh");
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await preview.click();
+    await expect(
+      dialog.getByRole("combobox", { name: "File format" }),
+    ).toHaveValue("pdf");
+    await expect(
+      dialog.getByRole("checkbox", { name: /capacity/ }),
+    ).not.toBeChecked();
+    const changed = await partner.request.post(api + "/labels", {
+      headers,
+      data: {
+        expectedVersion: 0,
+        change: { action: "hide", id: "vegan", hidden: true },
+      },
+    });
+    expect(changed.ok()).toBe(true);
+    await check.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/Access or labels changed/)).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await search.fill("missing");
+    await expect(
+      page.getByText("No groups match these filters."),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expect(search).toBeFocused();
+    await expect(page.getByRole("article")).toHaveCount(3);
+    expect(page.url()).not.toMatch(/match|vegan|dinner|missing/i);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+});

@@ -1,3 +1,4 @@
+import type { GuestFilter } from "@vowora/contracts";
 import { createHmac, timingSafeEqual } from "node:crypto";
 
 import { z } from "zod";
@@ -144,17 +145,19 @@ export function guestCursors(
   actorId: string,
   weddingId: string,
   limit: number,
-  labels: string[] = [],
+  filters: GuestFilter = { labels: [], search: "" },
 ) {
   const sign = (payload: string) =>
     signature(
       secret,
       JSON.stringify([
-        "guests:name,id:v2",
+        "guests:name,id:v3",
         actorId,
         weddingId,
         limit,
-        labels,
+        filters.labels,
+        filters.search,
+        filters.confirmed,
         payload,
       ]),
     );

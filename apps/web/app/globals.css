@@ -1628,3 +1628,49 @@ body:has(.app-shell) .app-preferences {
 .guest-editor .button-row {
   flex-wrap: wrap;
 }
+
+.guest-toolbar,
+.guest-categories {
+  display: grid;
+  gap: var(--space-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+}
+.guest-toolbar > *,
+.guest-filters button,
+.guest-filters input,
+.guest-filters select {
+  min-width: 0;
+  max-width: 100%;
+}
+.guest-categories {
+  align-items: stretch;
+}
+.guest-categories > div {
+  padding: var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--card);
+  font-variant-numeric: tabular-nums;
+}
+.guest-categories dd {
+  margin: var(--space-2) 0 0;
+}
+.guest-directory tbody tr:is(:hover, :focus-within) {
+  background: var(--muted);
+}
+.guest-directory td button {
+  max-width: 100%;
+  padding-inline: var(--space-2);
+}
+.guest-directory td button + button {
+  margin-block-start: var(--space-2);
+}
+.guest-editor.guest-panel {
+  inset: 0 0 0 auto;
+  translate: none;
+  width: min(100%, 34rem);
+  height: 100dvh;
+  max-height: none;
+  padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom));
+}

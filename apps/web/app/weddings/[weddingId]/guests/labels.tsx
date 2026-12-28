@@ -42,7 +42,16 @@ export function Summary({
   locale,
   details,
   filter = [],
-}: LabelProps & { details?: GuestDetails; filter?: string[] }) {
+  search = "",
+  compact = false,
+}: {
+  locale: AppLocale;
+  catalog: Pick<GuestCatalog, "labels">;
+  details?: GuestDetails;
+  filter?: string[];
+  search?: string;
+  compact?: boolean;
+}) {
   const l = labelMessages[locale];
   if (
     !details ||
@@ -78,8 +87,18 @@ export function Summary({
           </span>
         );
       })}
-      {details.people.map((p) => {
-        const matches = p.labels.some((id) => filter.includes(id));
+      {compact && details.people.length > 2 && (
+        <strong>
+          {l.people} ·{" "}
+          {new Intl.NumberFormat(locale).format(details.people.length)}
+        </strong>
+      )}
+      {details.people.map((p, index) => {
+        const matches =
+          p.labels.some((id) => filter.includes(id)) ||
+          (search.trim() &&
+            p.name?.toLowerCase().includes(search.trim().toLowerCase()));
+        if (compact && index >= 2 && !matches) return null;
         return (
           <div key={p.id}>
             {matches ? (
@@ -98,11 +117,13 @@ export function toggle(ids: string[], id: string) {
   return ids.includes(id) ? ids.filter((v) => v !== id) : [...ids, id];
 }
 export function Choices({
+  controlId,
   labels,
   selected,
   set,
   locale,
 }: {
+  controlId?: string;
   labels: GuestLabel[];
   selected: string[];
   set: (ids: string[]) => void;
@@ -112,6 +133,7 @@ export function Choices({
     <label key={label.id} className="guest-confirm">
       <input
         type="checkbox"
+        id={controlId && controlId + "-label-" + label.id}
         checked={selected.includes(label.id)}
         onChange={() => set(toggle(selected, label.id))}
       />
@@ -120,11 +142,16 @@ export function Choices({
   ));
 }
 export function LabelFilter({
+  controlId,
   catalog,
   locale,
   selected,
   set,
-}: LabelProps & { selected: string[]; set: (ids: string[]) => void }) {
+}: LabelProps & {
+  controlId: string;
+  selected: string[];
+  set: (ids: string[]) => void;
+}) {
   const l = labelMessages[locale];
   return (
     <details className="guest-filter">
@@ -144,6 +171,7 @@ export function LabelFilter({
               <fieldset key={type}>
                 <legend>{l[type]}</legend>
                 <Choices
+                  controlId={controlId}
                   labels={labels}
                   selected={selected}
                   set={set}
@@ -154,11 +182,6 @@ export function LabelFilter({
           );
         })}
       </div>
-      {selected.length > 0 && (
-        <button type="button" onClick={() => set([])}>
-          {l.clear}
-        </button>
-      )}
     </details>
   );
 }

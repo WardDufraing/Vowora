@@ -1,8 +1,12 @@
 import { isDeepStrictEqual } from "node:util";
 import { createHash } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, count, eq, sql } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
+  guestFilterSchema,
+  guestExportSchema,
+  type GuestFilter,
+  type GuestExport,
   guestLabelCommandSchema,
   removeGuestLabelAssignments,
   type GuestLabelCommand,
@@ -53,7 +57,10 @@ export { GuestGroupError };
 
 // A group is shared at the wedding level. No assignment or explicit sharing
 // relationship is inferred from creating a group or viewing another area.
-function permits(member: WeddingMembership, action: "view" | "edit") {
+function permits(
+  member: WeddingMembership,
+  action: "view" | "edit" | "download_export",
+) {
   return evaluateWeddingRecordPermission(member, {
     actorId: member.actorId,
     weddingId: member.weddingId,
@@ -117,6 +124,162 @@ function groupRecord(
   return details ? { ...base, details } : base;
 }
 
+async function directory<HKT extends PgQueryResultHKT>(
+  tx: WeddingDatabase<HKT>,
+  actorId: string,
+  weddingId: string,
+) {
+  const loaded = await new DatabaseWeddingAuthorizationState(
+    tx,
+  ).loadWeddingMembership({ actorId, weddingId });
+  if (!loaded) throw new GuestGroupError("denied");
+  const member = parseWeddingMembership(loaded.membership);
+  if (!permits(member, "view")) throw new GuestGroupError("denied");
+  return {
+    scope: loaded.permissionScopeVersion,
+    catalog: await catalogFor(tx, member),
+    editable: permits(member, "edit"),
+    exportable: permits(member, "download_export"),
+  };
+}
+
+function guestPredicate(labels: GuestLabel[], filters: GuestFilter) {
+  const { search, confirmed } = filters;
+  // Literal substring matches, even for SQL wildcard characters. Search
+  // only names, never serialized labels, dietary values or internal IDs.
+  return and(
+    labelFilter(labels, filters.labels),
+    confirmed === undefined ? undefined : eq(groups.confirmed, confirmed),
+    search
+      ? sql`(strpos(lower(${groups.name}), lower(${search})) > 0
+      or exists (
+        select 1 from jsonb_array_elements(${groups.details}->'people') as person
+        where strpos(lower(person->>'name'), lower(${search})) > 0
+      ))`
+      : undefined,
+  );
+}
+
+// Read-only preflight, not a capability. A future generator must authorize
+// again, including when a job executes or a download is requested.
+export async function previewGuestExport<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  input: { actorId: string; weddingId: string; options: GuestExport },
+) {
+  const { actorId, weddingId } = input;
+  return db.transaction(
+    async (tx) => {
+      const { catalog, exportable } = await directory(tx, actorId, weddingId);
+      if (!exportable) throw new GuestGroupError("denied");
+      const { catalogVersion, filters } = guestExportSchema.parse(
+        input.options,
+      );
+      if (
+        catalog.version !== catalogVersion ||
+        filters.labels.some((id) => !catalog.labels.some((l) => l.id === id))
+      )
+        throw new GuestGroupError("catalog_changed");
+      const [result] = await tx
+        .select({ matchingGroups: count() })
+        .from(groups)
+        .where(
+          and(
+            eq(groups.weddingId, weddingId),
+            guestPredicate(catalog.labels, filters),
+          ),
+        );
+      return result!;
+    },
+    { isolationLevel: "repeatable read", accessMode: "read only" },
+  );
+}
+
+const headcount = (adults = 0, children = 0) => ({
+  adults,
+  children,
+  total: adults + children,
+});
+
+// Aggregate each array independently. Joining the arrays to each other
+// would multiply headcounts, and people already contribute to dietary counts.
+async function categoryTotals<HKT extends PgQueryResultHKT>(
+  tx: WeddingDatabase<HKT>,
+  weddingId: string,
+  labels: GuestLabel[],
+) {
+  const parts = tx
+    .select({
+      id: sql<string>`jsonb_array_elements_text(${groups.details}->'labels')`.as(
+        "part_id",
+      ),
+      confirmed: groups.confirmed,
+      adults: groups.adults,
+      children: groups.children,
+    })
+    .from(groups)
+    .where(eq(groups.weddingId, weddingId))
+    .as("parts");
+  const byPart = await tx
+    .select({
+      id: parts.id,
+      confirmed: parts.confirmed,
+      adults: sql`sum(${parts.adults})`.mapWith(Number),
+      children: sql`sum(${parts.children})`.mapWith(Number),
+    })
+    .from(parts)
+    .groupBy(parts.id, parts.confirmed);
+  const quantities = tx
+    .select({
+      entry: sql`jsonb_array_elements(${groups.details}->'dietary')`.as(
+        "entry",
+      ),
+      confirmed: groups.confirmed,
+    })
+    .from(groups)
+    .where(eq(groups.weddingId, weddingId))
+    .as("quantities");
+  const category = sql<string>`${quantities.entry}->>'id'`;
+  const byDiet = await tx
+    .select({
+      id: category,
+      confirmed: quantities.confirmed,
+      quantity: sql`sum((${quantities.entry}->>'count')::bigint)`.mapWith(
+        Number,
+      ),
+    })
+    .from(quantities)
+    .groupBy(category, quantities.confirmed);
+
+  const attendance = labels
+    .filter((l) => l.type === "attendance" && !l.hidden)
+    .map(({ id }) => ({
+      id,
+      confirmed: headcount(),
+      unconfirmed: headcount(),
+    }));
+  const dietary = labels
+    .filter(
+      (l) =>
+        l.type === "dietary" &&
+        (!l.hidden || byDiet.some((d) => d.id === l.id)),
+    )
+    .map(({ id }) => ({ id, confirmed: 0, unconfirmed: 0 }));
+  for (const row of byPart) {
+    const part = attendance.find((p) => p.id === row.id);
+    // Group labels can also include General labels.
+    if (part)
+      part[row.confirmed ? "confirmed" : "unconfirmed"] = headcount(
+        row.adults,
+        row.children,
+      );
+  }
+  for (const row of byDiet) {
+    const diet = dietary.find((d) => d.id === row.id);
+    if (diet) diet[row.confirmed ? "confirmed" : "unconfirmed"] = row.quantity;
+  }
+  return { attendance, dietary };
+}
+
 export async function listGuestGroups<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   input: {
@@ -124,6 +287,8 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
     weddingId: string;
     limit: number;
     labels?: string[];
+    search?: string;
+    confirmed?: boolean;
     page?: { scope: string; id: string; version: number };
   },
 ) {
@@ -132,17 +297,20 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
     throw new GuestGroupError("invalid_page");
   return db.transaction(
     async (tx) => {
-      const loaded = await new DatabaseWeddingAuthorizationState(
+      const { scope, catalog, editable, exportable } = await directory(
         tx,
-      ).loadWeddingMembership({ actorId, weddingId });
-      if (!loaded) throw new GuestGroupError("denied");
-      const member = parseWeddingMembership(loaded.membership);
-      if (!permits(member, "view")) throw new GuestGroupError("denied");
-      const scope = loaded.permissionScopeVersion;
+        actorId,
+        weddingId,
+      );
       const tenant = eq(groups.weddingId, weddingId);
-      const catalog = await catalogFor(tx, member);
-      const editable = permits(member, "edit");
-      const filter = labelFilter(catalog.labels, input.labels ?? []);
+      const filter = guestPredicate(
+        catalog.labels,
+        guestFilterSchema.parse({
+          labels: input.labels ?? [],
+          search: input.search,
+          confirmed: input.confirmed,
+        }),
+      );
       // Resolve the signed, versioned sort anchor under the same snapshot. No
       // names in cursors/URLs. A renamed or removed anchor requires a fresh page.
       let after;
@@ -170,6 +338,9 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
         .limit(limit + 1);
       const counts = await tx
         .select({
+          matching: sql`count(*) filter (where ${filter ?? sql`true`})`.mapWith(
+            Number,
+          ),
           confirmed: groups.confirmed,
           adults: sql`sum(${groups.adults})`.mapWith(Number),
           children: sql`sum(${groups.children})`.mapWith(Number),
@@ -177,11 +348,6 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
         .from(groups)
         .where(tenant)
         .groupBy(groups.confirmed);
-      const headcount = (adults = 0, children = 0) => ({
-        adults,
-        children,
-        total: adults + children,
-      });
       const totals = {
         confirmed: headcount(),
         unconfirmed: headcount(),
@@ -202,7 +368,10 @@ export async function listGuestGroups<HKT extends PgQueryResultHKT>(
       return {
         items,
         totals,
+        matchingGroups: counts.reduce((total, row) => total + row.matching, 0),
+        ...(await categoryTotals(tx, weddingId, catalog.labels)),
         editable,
+        exportable,
         catalog: {
           ...catalog,
           canManageParts: editable && catalog.canManageParts,

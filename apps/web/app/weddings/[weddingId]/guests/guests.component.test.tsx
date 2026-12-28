@@ -1,6 +1,13 @@
+import { directoryMessages } from "../../../../lib/guest-directory-messages";
 import { defaultGuestLabels } from "@vowora/contracts";
 import { labelMessages } from "../../../../lib/guest-label-messages";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { GuestEditor } from "./editor";
@@ -34,6 +41,10 @@ const data = {
   },
   items: [],
   editable: false,
+  exportable: false,
+  matchingGroups: 0,
+  attendance: [],
+  dietary: [],
   totals: { confirmed: zero, unconfirmed: zero, listed: zero },
   nextCursor: null,
 };
@@ -780,5 +791,405 @@ it("undo carries the opening order, returned version and session and respects re
       action: "order",
       parts: ["ceremony", "reception", "dinner", "dance"],
     },
+  });
+});
+
+const directory = {
+  ...data,
+  exportable: true,
+  editable: true,
+  catalog: { ...data.catalog, labels: defaultGuestLabels() },
+  items: [group],
+  matchingGroups: 1,
+  dietary: [{ id: "vegan", confirmed: 3, unconfirmed: 0 }],
+};
+
+it("cancels a stale preview check on return and never exposes a denied directory", async () => {
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const button = await screen.findByText(directoryMessages.en.preview);
+  fireEvent.click(screen.getByText(directoryMessages.en.categories));
+  expect(document.querySelector(".guest-categories")).toHaveTextContent(
+    /Vegan.*Confirmed 3/,
+  );
+  fireEvent.click(button);
+  expect(document.querySelector(".guest-categories")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  await screen.findByText(guestMessages.en.denied);
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json({ data: directory, meta })));
+  expect(screen.queryByText(directoryMessages.en.categories)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body).not.toHaveTextContent(group.name);
+});
+
+it("does not restore a removed label or transfer its focus to another filter", async () => {
+  const hidden = {
+    ...directory,
+    catalog: {
+      ...directory.catalog,
+      version: 1,
+      labels: directory.catalog.labels.map((label) =>
+        label.id === "vegan" ? { ...label, hidden: true } : label,
+      ),
+    },
+    dietary: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+      .mockResolvedValueOnce(Response.json({ data: hidden, meta }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 })),
+  );
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  const vegan = screen.getByRole("checkbox", { name: /Vegan/ });
+  vegan.focus();
+  expect(vegan).toHaveFocus();
+  fireEvent(window, new Event("focus"));
+  const remaining = await screen.findByRole("checkbox", { name: /Vegetarian/ });
+  expect(screen.queryByRole("checkbox", { name: /Vegan/ })).toBeNull();
+  expect(document.body).toHaveFocus();
+  remaining.focus();
+  fireEvent(window, new Event("focus"));
+  await screen.findByText(guestMessages.en.denied);
+  expect(remaining).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("withholds the export draft and count until a fresh directory response", async () => {
+  const snapshot = () => Response.json({ data: directory, meta });
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(Response.json({ data: { matchingGroups: 1 }, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const d = directoryMessages.en;
+  fireEvent.click(await screen.findByText(d.preview));
+  const check = await screen.findByRole("button", { name: d.check });
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "Private search" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+  fireEvent.click(check);
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 1"),
+  );
+  fireEvent(window, new Event("focus"));
+  expect(search).toHaveValue("");
+  expect(search).toHaveAttribute("readonly");
+  expect(check).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: d.capacity })).not.toBeChecked();
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    guestMessages.en.loading,
+  );
+  expect(document.body).not.toHaveTextContent(
+    /Vegan|Synthetic|Matching groups/,
+  );
+  await act(async () => finish(snapshot()));
+  expect(check).toBeEnabled();
+  expect(search).toHaveValue("Private search");
+  expect(screen.getByRole("checkbox", { name: d.capacity })).toBeChecked();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("aborts an in-flight export check on revalidation and ignores a late count", async () => {
+  const snapshot = () => Response.json({ data: directory, meta });
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(snapshot())
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(
+      Response.json({ data: { matchingGroups: 0 }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const d = directoryMessages.en;
+  fireEvent.click(await screen.findByText(d.preview));
+  const check = await screen.findByRole("button", { name: d.check });
+  fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+  fireEvent.click(check);
+  expect(check).toBeDisabled();
+  fireEvent(window, new Event("focus"));
+  const next = await screen.findByRole("button", { name: d.check });
+  expect(next).toBeEnabled();
+  expect(fetch.mock.calls[2][1].signal.aborted).toBe(true);
+  expect(screen.getByRole("checkbox", { name: d.capacity })).toBeChecked();
+  fireEvent.click(next);
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 0"),
+  );
+  await act(async () =>
+    finish(Response.json({ data: { matchingGroups: 1 }, meta })),
+  );
+  expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 0");
+});
+
+it("discards a delayed detail response even after the group leaves the directory selection", async () => {
+  let finish!: (response: Response) => void;
+  const detail = (name: string) =>
+    Response.json({
+      data: { ...group, name, catalog: { labels: [], version: 0 } },
+      meta,
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(Response.json({ data, meta }))
+    .mockResolvedValueOnce(detail("Updated"));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(
+    (
+      await screen.findAllByRole("button", { name: /View details Synthetic/ })
+    )[0],
+  );
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent(window, new Event("focus"));
+  await screen.findByRole("dialog", { name: "Updated" });
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  expect(fetch.mock.calls[3][0]).toBe(fetch.mock.calls[1][0]);
+  await act(async () => finish(detail("Outdated")));
+  expect(screen.getByRole("dialog")).toHaveAccessibleName("Updated");
+  expect(document.body).not.toHaveTextContent("Outdated");
+});
+
+it.each(["manager", "editor"])(
+  "keeps the %s draft on connection failure but closes it on revocation",
+  async (view) => {
+    const snapshot = () => Response.json({ data: directory, meta });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(snapshot())
+      .mockRejectedValueOnce(new TypeError())
+      .mockResolvedValueOnce(snapshot())
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+    await screen.findByText(labelMessages.en.manage);
+    if (view === "manager") {
+      fireEvent.click(screen.getByText(labelMessages.en.manage));
+      fireEvent.click(
+        screen.getByRole("button", { name: /Add label · General/ }),
+      );
+    } else {
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /Edit group.*Synthetic/ })[0],
+      );
+    }
+    const field = screen.getByRole("textbox", {
+      name: view === "manager" ? /Label name/ : /Group name/,
+    });
+    fireEvent.change(field, { target: { value: "Private draft" } });
+    fireEvent(window, new Event("focus"));
+    await screen.findByText(guestMessages.en.failed);
+    expect(field).toHaveValue("Private draft");
+    fireEvent(window, new Event("online"));
+    await screen.findByText(directoryMessages.en.categories);
+    expect(field).toHaveValue("Private draft");
+    expect(field).toBeInTheDocument();
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText(guestMessages.en.denied);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+    expect(document.body).not.toHaveTextContent(group.name);
+  },
+);
+
+it("removes edit controls on downgrade while retaining the authorized list", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...directory, editable: false }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(guestMessages.en.add));
+  fireEvent(window, new Event("focus"));
+  await screen.findByText(directoryMessages.en.changed);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(guestMessages.en.add)).toBeNull();
+  expect(screen.queryByText(labelMessages.en.manage)).toBeNull();
+  expect(
+    screen.getByRole("rowheader", { name: group.name }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(directoryMessages.en.preview)).toBeEnabled();
+});
+
+it.each(["en", "nl", "fr", "de"] as const)(
+  "localizes the directory and keeps the preview limited to exportable readers in %s",
+  async (locale) => {
+    const d = directoryMessages[locale],
+      l = guestMessages[locale];
+    const snapshot = {
+      ...data,
+      exportable: true,
+      catalog: { ...data.catalog, labels: defaultGuestLabels() },
+      items: [group],
+      matchingGroups: 1,
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: snapshot, meta }))
+      .mockResolvedValueOnce(Response.json({ data: snapshot, meta }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(
+        Response.json({ data: { matchingGroups: 1 }, meta }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    await screen.findByRole("searchbox", { name: d.search });
+    expect(screen.getByRole("combobox", { name: l.status })).toHaveValue("");
+    expect(screen.getByText(d.categories)).toBeInTheDocument();
+    expect(screen.queryByText(l.add)).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: d.view + " " + group.name }),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: d.preview }));
+    await screen.findByRole("dialog", { name: d.preview });
+    fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+    const check = screen.getByRole("button", { name: d.check });
+    fireEvent.click(check);
+    await screen.findByText(d.error);
+    fireEvent.click(check);
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 1"),
+    );
+    fireEvent.click(check);
+    await screen.findByText(l.denied);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(group.name)).toBeNull();
+    expect(screen.queryByText(d.preview)).toBeNull();
+    expect(fetch.mock.calls[1][1].headers["x-vowora-guest-session"]).toBe(
+      "session",
+    );
+    expect(fetch.mock.calls[1][0]).toBe(`/api/v1/weddings/${weddingId}/guests`);
+    expect(fetch.mock.calls[2][1].headers["x-vowora-guest-session"]).toBe(
+      "session",
+    );
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
+      format: "pdf",
+      includeCapacity: true,
+      catalogVersion: 0,
+      filters: { search: "", labels: [] },
+    });
+  },
+);
+
+it("retains a deleted active criterion until explicitly cleared", async () => {
+  const id = "019a1f5e-70a0-7000-8000-000000000022";
+  const label = {
+    id,
+    name: "Family",
+    type: "general",
+    color: "#123456",
+    hidden: false,
+  };
+  const before = {
+    ...data,
+    catalog: { ...data.catalog, labels: [label] },
+    items: [group],
+    matchingGroups: 1,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: before, meta }))
+    .mockResolvedValueOnce(Response.json({ data, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...before, catalog: data.catalog }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Family/ }));
+  await screen.findByText(labelMessages.en.none);
+  expect(
+    screen.getByRole("button", { name: /Unknown label/ }),
+  ).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: labelMessages.en.clear }));
+  await screen.findByRole("rowheader", { name: group.name });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("reuses filters on Next and resets the cursor when confirmation changes", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const page = (name: string, nextCursor: string | null) =>
+    Response.json({
+      meta,
+      data: {
+        ...data,
+        catalog,
+        items: [{ ...group, name }],
+        nextCursor,
+        matchingGroups: 2,
+      },
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(page("First", "unfiltered"))
+    .mockResolvedValueOnce(page("Filtered", "bound"))
+    .mockResolvedValueOnce(page("Next group", null))
+    .mockResolvedValueOnce(page("Confirmed first", null));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Vegan/ }));
+  await screen.findByRole("rowheader", { name: "Filtered" });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByRole("rowheader", { name: "Next group" });
+  expect(fetch.mock.calls[2][0]).toMatch(/\/filter\?cursor=bound$/);
+  expect(fetch.mock.calls[2][1].body).toBe(fetch.mock.calls[1][1].body);
+  fireEvent.change(screen.getByRole("combobox", { name: "Confirmation" }), {
+    target: { value: "true" },
+  });
+  await screen.findByRole("rowheader", { name: "Confirmed first" });
+  expect(fetch.mock.calls[3][0]).toMatch(/\/filter$/);
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
+    labels: ["vegan"],
+    search: "",
+    confirmed: true,
   });
 });

@@ -16,6 +16,7 @@ import {
   manageGuestLabels,
   GuestAuthorizationState,
   listGuestGroups,
+  previewGuestExport,
   createGuestGroup,
   updateGuestGroup,
   readGuestGroup,
@@ -230,7 +231,25 @@ describe("guest groups", () => {
       );
       const list = (actorId: string) =>
         listGuestGroups(db, { actorId, weddingId, limit: 1 });
-      expect((await list(a.planner)).editable).toBe(true);
+      const preview = (actorId: string) =>
+        previewGuestExport(db, {
+          actorId,
+          weddingId,
+          options: {
+            filters: { search: "", labels: [] },
+            catalogVersion: 0,
+            format: "pdf",
+            includeCapacity: false,
+          },
+        });
+      // Neither this wedding's planner with Edit nor a planner from
+      // another organization has this wedding's Download/Export grant.
+      expect(await list(a.planner)).toMatchObject({
+        editable: true,
+        exportable: false,
+      });
+      for (const id of [a.planner, b.planner])
+        await expect(preview(id)).rejects.toMatchObject({ reason: "denied" });
       const stale = await authorize(db, a.planner, weddingId);
       await expect(list(b.planner)).rejects.toMatchObject({ reason: "denied" });
       await expect(authorize(db, b.planner, weddingId)).rejects.toThrow();
@@ -823,5 +842,170 @@ describe("guest labels", () => {
         }
       },
     );
+  });
+});
+
+it("filters before paging and keeps event and dietary quantities independent across all groups in this wedding", async () => {
+  await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+    const db = createTestDatabase(client);
+    const { actor, weddingId, foreignWeddingId } = await seed(db);
+    const owner = () => authorize(db, actor.partner, weddingId);
+    const details = {
+      labels: ["ceremony", "dinner"],
+      dietary: [
+        { id: "vegan", count: 5 },
+        { id: "vegetarian", count: 4 },
+      ],
+      people: [
+        {
+          name: "Al%_pha",
+          age: "adult" as const,
+          number: 1,
+          id: randomUUID(),
+          labels: ["vegan"],
+        },
+      ],
+    };
+    const draft = { ...fields, catalogVersion: 0, details };
+    const query = { actorId: actor.partner, weddingId, limit: 1 };
+    const filters = {
+      labels: ["dance", "dinner", "vegan"],
+      search: "%_",
+      confirmed: false,
+    };
+    const options = {
+      filters,
+      catalogVersion: 0,
+      format: "pdf" as const,
+      includeCapacity: true,
+    };
+    const preview = () => previewGuestExport(db, { ...query, options });
+    await createGuestGroup(
+      db,
+      await authorize(db, actor.outsider, foreignWeddingId),
+      { ...input(), ...draft },
+    );
+    await createGuestGroup(db, await owner(), { ...input(), name: "A" });
+    await createGuestGroup(db, await owner(), {
+      ...input(),
+      ...draft,
+      name: "B",
+      confirmed: true,
+    });
+    const c = await createGuestGroup(db, await owner(), {
+      ...input(),
+      ...draft,
+      name: "C",
+    });
+    const d = await createGuestGroup(db, await owner(), {
+      ...input(),
+      ...draft,
+      name: "D%_",
+      details: { ...details, people: [] },
+    });
+    const first = await listGuestGroups(db, { ...query, ...filters });
+    const second = await listGuestGroups(db, {
+      ...query,
+      ...filters,
+      page: first.next!,
+    });
+    expect(first.items).toEqual([c]);
+    expect(second.items).toEqual([d]);
+    expect(second.next).toBeNull();
+    expect(second.matchingGroups).toBe(2);
+    expect(
+      (await listGuestGroups(db, { ...query, search: "pHa" })).matchingGroups,
+    ).toBe(2);
+    expect(
+      (await listGuestGroups(db, { ...query, search: "vegan" })).items,
+    ).toEqual([]);
+    expect(first.totals.listed).toEqual({ adults: 16, children: 8, total: 24 });
+    expect(first.attendance).toEqual(second.attendance);
+    const part = {
+      confirmed: { adults: 4, children: 2, total: 6 },
+      unconfirmed: { adults: 8, children: 4, total: 12 },
+    };
+    expect(first.attendance).toEqual([
+      { id: "ceremony", ...part },
+      { id: "reception", confirmed: zero, unconfirmed: zero },
+      { id: "dinner", ...part },
+      { id: "dance", confirmed: zero, unconfirmed: zero },
+    ]);
+    expect(first.dietary).toEqual([
+      { id: "vegan", confirmed: 5, unconfirmed: 10 },
+      { id: "vegetarian", confirmed: 4, unconfirmed: 8 },
+    ]);
+    expect(first.exportable).toBe(true);
+    expect(await preview()).toEqual({ matchingGroups: 2 });
+    await updateGuestGroup(
+      db,
+      await authorize(db, actor.partner, weddingId, c.id),
+      c.id,
+      { ...fields, confirmed: true, expectedVersion: 1 },
+    );
+    expect(await preview()).toEqual({ matchingGroups: 1 });
+    await manageGuestLabels(db, await owner(), {
+      expectedVersion: 0,
+      change: { action: "hide", id: "vegan", hidden: true },
+    });
+    await expect(preview()).rejects.toMatchObject({
+      reason: "catalog_changed",
+    });
+    const updated = await listGuestGroups(db, { ...query, ...filters });
+    expect(updated.dietary[0]).toEqual({
+      id: "vegan",
+      confirmed: 10,
+      unconfirmed: 5,
+    });
+    expect(updated.attendance[2]?.confirmed).toEqual({
+      adults: 8,
+      children: 4,
+      total: 12,
+    });
+  });
+});
+
+it("checks Guests View and separate workspace Download/Export for every preview, including revoked access", async () => {
+  await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+    const db = createTestDatabase(client);
+    const { actor, weddingId } = await seed(db);
+    const options = {
+      filters: { search: "", labels: [] },
+      catalogVersion: 0,
+      includeCapacity: false,
+      format: "xlsx" as const,
+    };
+    const query = { actorId: actor.helper, weddingId };
+    const list = () => listGuestGroups(db, { ...query, limit: 1 });
+    const preview = (actorId = actor.helper) =>
+      previewGuestExport(db, { actorId, weddingId, options });
+    const grant = (actions: string[], scope = "workspace") =>
+      db
+        .update(tables.weddingMemberships)
+        .set({
+          permissionOverrides: actions.map((action) => ({
+            area: "guests",
+            action,
+            effect: "allow",
+            scope: action === "download_export" ? scope : "workspace",
+          })),
+        })
+        .where(eq(tables.weddingMemberships.actorId, actor.helper));
+    await expect(preview(actor.outsider)).rejects.toMatchObject({
+      reason: "denied",
+    });
+    await grant(["download_export"]);
+    await expect(preview()).rejects.toMatchObject({ reason: "denied" });
+    await grant(["view", "download_export"], "assigned");
+    expect((await list()).exportable).toBe(false);
+    await expect(preview()).rejects.toMatchObject({ reason: "denied" });
+    await grant(["view", "download_export"]);
+    expect(await list()).toMatchObject({ exportable: true, editable: false });
+    expect(await preview()).toEqual({ matchingGroups: 0 });
+    await grant(["view"]);
+    expect(await list()).toMatchObject({ exportable: false, editable: false });
+    await expect(preview()).rejects.toMatchObject({ reason: "denied" });
+    await grant([]);
+    await expect(list()).rejects.toMatchObject({ reason: "denied" });
   });
 });

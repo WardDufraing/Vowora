@@ -1,8 +1,9 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import {
   guestCollectionResponseSchema,
   guestLabelResponseSchema,
+  type GuestCatalog,
   type GuestCollection,
   type GuestGroup,
 } from "@vowora/contracts";
@@ -10,28 +11,64 @@ import { UsersRound } from "lucide-react";
 import type { AppLocale } from "../../../../i18n/messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
-import { Summary, LabelFilter } from "./labels";
+import { directoryMessages } from "../../../../lib/guest-directory-messages";
+import {
+  CategoryTotals,
+  DirectoryFilters,
+  active,
+  emptyFilter,
+  useFilterFocus,
+} from "./directory";
+import { GuestPanel } from "./panel";
+import { Summary } from "./labels";
 import { postLabelChange, type ReorderUndo } from "./catalog";
 import { Manager } from "./manager";
 import { GuestEditor } from "./editor";
 
-export function Guests({
-  tag,
-  weddingId,
-  locale,
-}: {
+type GuestsProps = {
   tag: string;
   weddingId: string;
   locale: AppLocale;
-}) {
+};
+
+export function Guests(props: GuestsProps) {
+  // A denial ends this directory session, including drafts, pending reads
+  // and any late save callbacks. Only a fresh visit can mount another one.
+  const [denied, deny] = useState<"access" | "undo">();
+  if (!denied) return <GuestDirectory {...props} deny={deny} />;
+  const l = guestMessages[props.locale];
+  return (
+    <section className="guest-directory" lang={props.locale}>
+      <h1>{l.title}</h1>
+      <p id="guest-denied" tabIndex={-1} role="alert">
+        {l.denied}
+      </p>
+      {denied === "undo" && (
+        <p role="alert">{labelMessages[props.locale].unavailable}</p>
+      )}
+    </section>
+  );
+}
+
+function GuestDirectory({
+  tag,
+  weddingId,
+  locale,
+  deny,
+}: GuestsProps & { deny: (reason: "access" | "undo") => void }) {
   const l = guestMessages[locale],
     labels = labelMessages[locale];
-  const [managing, setManaging] = useState(false);
-  const [filter, setFilter] = useState<string[]>([]);
+  const [managing, setManaging] = useState<GuestCatalog>();
+  const d = directoryMessages[locale];
+  const [filter, setFilter] = useState(emptyFilter);
+  const [panel, setPanel] = useState<string>();
+  const [panelRevision, setPanelRevision] = useState(0);
+  const [changed, setChanged] = useState(false);
+  const filtered = active(filter);
   const api = `/api/v1/weddings/${weddingId}/guests`;
   const [results, setResults] = useState<GuestCollection>();
   const [status, setStatus] = useState<
-    "loading" | "failed" | "denied" | "ready"
+    "loading" | "failed" | "checking" | "ready"
   >("loading");
   const [cursors, setCursors] = useState<string[]>([]);
   const [editing, setEditing] = useState<GuestGroup | "new">();
@@ -44,90 +81,124 @@ export function Guests({
   const trigger = useRef<HTMLButtonElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const number = new Intl.NumberFormat(locale);
-  const busy = status === "loading" || undoStatus === "pending";
+  const checking = status === "checking";
+  const rememberFocus = useFilterFocus(checking);
+  const busy = status === "loading" || checking || undoStatus === "pending";
   function load(page: string[], saved = false) {
     setStatus("loading");
     setSaved(saved);
+    setChanged(false);
     setCatalogSaved(false);
     setUndo(undefined);
     setUndoStatus(undefined);
     setCursors([...page]);
   }
+  const accept = useEffectEvent((data: GuestCollection) => {
+    // Use the active dialog at response time. A user can close a panel
+    // while the tab is regaining focus.
+    const preview = panel === "preparing" || panel === "export";
+    if (
+      (panel && results?.catalog.version !== data.catalog.version) ||
+      (preview && !data.exportable) ||
+      ((editing || managing) && !data.editable) ||
+      (managing?.canManageParts && !data.catalog.canManageParts) ||
+      (managing?.canGrant && !data.catalog.canGrant)
+    ) {
+      setEditing(undefined);
+      setManaging(undefined);
+      setPanel(undefined);
+      setChanged(true);
+    } else if (panel === "preparing") setPanel("export");
+    setResults(data);
+    setStatus("ready");
+  });
   useEffect(() => {
-    const controller = new AbortController();
+    let controller: AbortController | undefined;
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const cursor = cursors.at(-1);
-    async function read() {
+    async function read(signal: AbortSignal) {
       const response = await fetch(
         api +
-          (filter.length ? "/filter" : "") +
+          (filtered ? "/filter" : "") +
           (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
         {
           cache: "no-store",
-          ...(filter.length
-            ? { method: "POST", body: JSON.stringify({ labels: filter }) }
-            : {}),
+          ...(filtered ? { method: "POST", body: JSON.stringify(filter) } : {}),
           headers: {
             "x-vowora-guest-session": tag,
-            ...(filter.length ? { "content-type": "application/json" } : {}),
+            ...(filtered ? { "content-type": "application/json" } : {}),
           },
-          signal: controller.signal,
+          signal,
         },
       );
-      if (controller.signal.aborted) return;
+      if (signal.aborted) return;
       if (response.status === 400 && cursor) {
         setCursors([]);
         return;
       }
-      if (response.status === 401 || response.status === 403) {
-        setStatus("denied");
-        setResults(undefined);
-        return;
-      }
+      if (response.status === 401 || response.status === 403)
+        return deny("access");
       if (!response.ok) throw new Error();
       const { data } = guestCollectionResponseSchema.parse(
         await response.json(),
       );
-      if (controller.signal.aborted) return;
-      // A deleted label or the last removal of a hidden assignment can
-      // retire a filter while the editor is open.
-      const available = filter.filter((id) =>
-        data.catalog.labels.some(
-          (l) =>
-            l.id === id && (!l.hidden || data.catalog.assigned.includes(id)),
-        ),
-      );
-      if (available.length !== filter.length) {
-        setFilter(available);
-        setCursors([]);
-        return;
-      }
+      if (signal.aborted) return;
+      // Never silently drop a retired label and broaden the selection.
+      // Keep the unavailable criterion visible until the user removes it.
       if (!data.items.length && cursor) {
         setCursors(cursors.slice(0, -1));
         return;
       }
-      setResults(data);
-      setStatus("ready");
+      accept(data);
     }
     function failed() {
-      if (controller.signal.aborted) return;
+      // A transport failure does not revoke editing rights. Keep in-memory
+      // drafts and their navigation guards mounted until access is known.
       setStatus("failed");
       setResults(undefined);
-      // Discard unmounts the editor and cancels its pending write. Only
-      // re-read the directory when the connection is available again.
-      if (!navigator.onLine)
-        window.addEventListener("online", refresh, { once: true });
+      setPanel(undefined);
     }
     function refresh() {
-      setStatus("loading");
-      void read().catch(failed);
+      clearTimeout(timer);
+      controller?.abort();
+      if (!navigator.onLine) return failed();
+      controller = new AbortController();
+      const { signal } = controller;
+      void read(signal).catch(() => {
+        if (!signal.aborted) failed();
+      });
     }
-    if (navigator.onLine) refresh();
-    else failed();
+    function recheck() {
+      rememberFocus();
+      // Even if a fast response is batched with the loading state, a fresh
+      // read must replace the detail and invalidate the last export count.
+      setPanelRevision((version) => version + 1);
+      setStatus("checking");
+      refresh();
+    }
+    function visible() {
+      if (document.visibilityState === "visible") recheck();
+    }
+    function restored(event: PageTransitionEvent) {
+      if (event.persisted) recheck();
+    }
+    window.addEventListener("focus", recheck);
+    window.addEventListener("online", recheck);
+    window.addEventListener("pageshow", restored);
+    document.addEventListener("visibilitychange", visible);
+    // Avoid a database search for every keypress. A newer query also
+    // cancels an already-started request before it can replace the page.
+    if (filter.search.trim()) timer = setTimeout(refresh, 200);
+    else refresh();
     return () => {
-      controller.abort();
-      window.removeEventListener("online", refresh);
+      clearTimeout(timer);
+      controller?.abort();
+      window.removeEventListener("focus", recheck);
+      window.removeEventListener("online", recheck);
+      window.removeEventListener("pageshow", restored);
+      document.removeEventListener("visibilitychange", visible);
     };
-  }, [api, tag, cursors, filter]);
+  }, [api, tag, cursors, filter, filtered, deny, rememberFocus]);
   // Only restore the order immediately preceding this successful write.
   // Never substitute a newer version obtained by a directory refresh.
   async function undoReorder() {
@@ -139,9 +210,7 @@ export function Guests({
         change: { action: "order", parts: undo.parts },
       });
       if (response.status === 401 || response.status === 403) {
-        close("denied");
-        setUndoStatus("unavailable");
-        return;
+        return deny("undo");
       }
       if (response.status === 409) {
         load(cursors);
@@ -162,21 +231,26 @@ export function Guests({
     previousOrder?: ReorderUndo,
   ) {
     setEditing(undefined);
-    setManaging(false);
-    if (outcome === "denied") {
-      setResults(undefined);
-      setStatus("denied");
-    }
+    setPanel(undefined);
+    setManaging(undefined);
+    if (outcome === "denied") return deny("access");
     if (outcome === "saved" || outcome === "refresh") {
       load(cursors, !managing && outcome === "saved");
-      setCatalogSaved(managing && outcome === "saved");
+      setCatalogSaved(!!managing && outcome === "saved");
       setUndo(previousOrder);
     }
   }
   function restoreFocus() {
-    const button = trigger.current;
-    if (button?.isConnected && !button.disabled) button.focus();
-    else heading.current?.focus();
+    // A privacy check removes the rows while the session is verified.
+    // Reconnect to the same group and layout only if it still matches.
+    const original = trigger.current;
+    const button = original?.isConnected
+      ? original
+      : original?.id
+        ? document.getElementById(original.id)
+        : null;
+    if (button instanceof HTMLButtonElement && !button.disabled) button.focus();
+    else (heading.current ?? document.getElementById("guest-denied"))?.focus();
   }
   function summary(group: GuestGroup) {
     return (
@@ -185,17 +259,48 @@ export function Guests({
           catalog={results.catalog}
           locale={locale}
           details={group.details}
-          filter={filter}
+          compact
+          filter={filter.labels}
+          search={filter.search}
         />
       )
     );
   }
 
-  function action(group: GuestGroup | "new") {
+  function openPanel(target: string, button: HTMLButtonElement) {
+    trigger.current = button;
+    setChanged(false);
+    if (target === "export") {
+      // Open only after the current selection and permissions are re-read.
+      setPanel("preparing");
+      setStatus("checking");
+      setCursors([...cursors]);
+    } else setPanel(target);
+  }
+  function actions(group: GuestGroup, layout: "table" | "mobile") {
+    const id = "guest-" + layout + "-" + group.id;
+    return (
+      <>
+        <button
+          type="button"
+          className="button button--secondary"
+          disabled={busy}
+          id={id + "-view"}
+          aria-label={d.view + " " + group.name}
+          onClick={(e) => openPanel(group.id, e.currentTarget)}
+        >
+          {d.view}
+        </button>
+        {action(group, id + "-edit")}
+      </>
+    );
+  }
+  function action(group: GuestGroup | "new", id?: string) {
     if (!results?.editable) return null;
     return (
       <button
         type="button"
+        id={id}
         className={
           group === "new"
             ? "button button--primary"
@@ -229,6 +334,16 @@ export function Guests({
           {l.title}
         </h1>
         <div className="button-row">
+          {results?.exportable && (
+            <button
+              type="button"
+              disabled={busy}
+              className="button button--secondary"
+              onClick={(e) => openPanel("export", e.currentTarget)}
+            >
+              {d.preview}
+            </button>
+          )}
           {results?.editable && (
             <button
               type="button"
@@ -236,7 +351,7 @@ export function Guests({
               disabled={busy}
               onClick={(e) => {
                 trigger.current = e.currentTarget;
-                setManaging(true);
+                setManaging(results.catalog);
                 setUndo(undefined);
                 setUndoStatus(undefined);
                 setSaved(false);
@@ -273,14 +388,10 @@ export function Guests({
       {undoStatus === "failed" && <p role="alert">{labels.failed}</p>}
       {undoStatus === "unavailable" && <p role="alert">{labels.unavailable}</p>}
       {undoStatus === "restored" && <p role="status">{labels.restored}</p>}
+      {changed && status === "ready" && <p role="alert">{d.changed}</p>}
       {saved && <p role="status">{l.saved}</p>}
       {busy && (
         <p role="status">{undoStatus === "pending" ? l.saving : l.loading}</p>
-      )}
-      {status === "denied" && (
-        <p id="guest-denied" tabIndex={-1} role="alert">
-          {l.denied}
-        </p>
       )}
       {status === "failed" && (
         <>
@@ -290,31 +401,45 @@ export function Guests({
       )}
       {results && (
         <>
-          <dl className="guest-totals" aria-live="polite">
-            {(["confirmed", "unconfirmed", "listed"] as const).map((key) => {
-              const counts = results.totals[key];
-              return (
-                <div key={key}>
-                  <dt>{l[key]}</dt>
-                  <dd>
-                    <strong>{number.format(counts.total)}</strong> {l.adults}{" "}
-                    {number.format(counts.adults)} · {l.children}{" "}
-                    {number.format(counts.children)}
-                  </dd>
-                </div>
-              );
-            })}
-          </dl>
-          <LabelFilter
+          {!checking && (
+            <dl className="guest-totals" aria-live="polite">
+              {(["confirmed", "unconfirmed", "listed"] as const).map((key) => {
+                const counts = results.totals[key];
+                return (
+                  <div key={key}>
+                    <dt>{l[key]}</dt>
+                    <dd>
+                      <strong>{number.format(counts.total)}</strong> {l.adults}{" "}
+                      {number.format(counts.adults)} · {l.children}{" "}
+                      {number.format(counts.children)}
+                    </dd>
+                  </div>
+                );
+              })}
+            </dl>
+          )}
+          <CategoryTotals
+            results={checking ? undefined : results}
+            locale={locale}
+          />
+          <DirectoryFilters
+            checking={checking}
             catalog={results.catalog}
             locale={locale}
-            selected={filter}
-            set={(ids) => {
-              setFilter(ids);
+            filters={filter}
+            change={(criteria) => {
+              setFilter(criteria);
               load([]);
             }}
           />
-          {!results.items.length && filter.length ? (
+          <p role="status">
+            {!busy && (
+              <>
+                {d.results} · {number.format(results.matchingGroups)}
+              </>
+            )}
+          </p>
+          {busy ? null : !results.items.length && filtered ? (
             <p role="status">{labels.none}</p>
           ) : !results.items.length ? (
             <div className="mobile-record">
@@ -333,11 +458,9 @@ export function Guests({
                       <th scope="col">{l.adults}</th>
                       <th scope="col">{l.children}</th>
                       <th scope="col">{l.status}</th>
-                      {results.editable && (
-                        <th scope="col">
-                          <span className="sr-only">{l.edit}</span>
-                        </th>
-                      )}
+                      <th scope="col">
+                        <span className="sr-only">{d.view}</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -350,7 +473,7 @@ export function Guests({
                         <td>{number.format(group.adults)}</td>
                         <td>{number.format(group.children)}</td>
                         <td>{group.confirmed ? l.confirmed : l.unconfirmed}</td>
-                        {results.editable && <td>{action(group)}</td>}
+                        <td>{actions(group, "table")}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -366,7 +489,7 @@ export function Guests({
                       {l.adults} {number.format(group.adults)} · {l.children}{" "}
                       {number.format(group.children)}
                     </p>
-                    {action(group)}
+                    <div className="button-row">{actions(group, "mobile")}</div>
                   </article>
                 ))}
               </div>
@@ -396,11 +519,31 @@ export function Guests({
           )}
         </>
       )}
-      {managing && results && (
-        <Manager
+      {panel && panel !== "preparing" && results && (
+        <GuestPanel
+          target={panel}
+          revision={panelRevision}
+          checking={checking}
           api={api}
           tag={tag}
           catalog={results.catalog}
+          filters={filter}
+          locale={locale}
+          restoreFocus={restoreFocus}
+          close={(outcome) => {
+            if (outcome === "changed") {
+              setResults(undefined);
+              close("refresh");
+              setChanged(true);
+            } else close(outcome);
+          }}
+        />
+      )}
+      {managing && (
+        <Manager
+          api={api}
+          tag={tag}
+          catalog={managing}
           locale={locale}
           close={close}
           restoreFocus={restoreFocus}

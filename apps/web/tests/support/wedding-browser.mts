@@ -1,8 +1,8 @@
 import { createHmac, randomUUID } from "node:crypto";
-import { spawn } from "node:child_process";
+import { fork } from "node:child_process";
 import { once } from "node:events";
 
-import { expect, type Browser } from "@playwright/test";
+import type { Browser, BrowserContext } from "@playwright/test";
 import {
   createUuidV7,
   user,
@@ -12,7 +12,6 @@ import {
 } from "@vowora/database";
 import { createTestDatabase } from "@vowora/database/testing";
 
-export const base = "http://127.0.0.1:3104";
 const secret = "synthetic-auth-secret-for-contact-browser-fixture";
 export async function weddingBrowser(
   browser: Browser,
@@ -92,42 +91,40 @@ export async function weddingBrowser(
     "options",
     "-c search_path=" + schemaName + ",public",
   );
-  const server = spawn(
-    process.execPath,
-    [
-      "--import",
-      "./tests/support/local-postgres-socket.mjs",
-      "node_modules/next/dist/bin/next",
-      "start",
-      "--hostname",
-      "127.0.0.1",
-      "--port",
-      "3104",
-    ],
-    {
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        DATABASE_URL: target.toString(),
-        AUTH_SECRET: secret,
-        AUTH_EMAIL_FROM: "contact@example.test",
-        AUTH_ABUSE_HASH_SECRET: secret,
-        RESEND_API_KEY: "synthetic-contact-mail-key",
-        UPSTASH_REDIS_REST_URL: "https://redis.example.test",
-        UPSTASH_REDIS_REST_TOKEN: "synthetic-contact-token",
-        TURNSTILE_SECRET_KEY: "synthetic-contact-key",
-        NEXT_PUBLIC_TURNSTILE_SITE_KEY: "synthetic",
-        NEXT_PUBLIC_APP_URL: base,
-        VOWORA_ENV: "local",
-      },
+  const server = fork("./tests/support/wedding-server.mjs", [], {
+    execArgv: [],
+    stdio: ["ignore", "ignore", "pipe", "ipc"],
+    env: {
+      ...process.env,
+      NODE_ENV: "production",
+      DATABASE_URL: target.toString(),
+      AUTH_SECRET: secret,
+      AUTH_EMAIL_FROM: "contact@example.test",
+      AUTH_ABUSE_HASH_SECRET: secret,
+      RESEND_API_KEY: "synthetic-contact-mail-key",
+      UPSTASH_REDIS_REST_URL: "https://redis.example.test",
+      UPSTASH_REDIS_REST_TOKEN: "synthetic-contact-token",
+      TURNSTILE_SECRET_KEY: "synthetic-contact-key",
+      NEXT_PUBLIC_TURNSTILE_SITE_KEY: "synthetic",
+      VOWORA_ENV: "local",
     },
-  );
+  });
+  const contexts: BrowserContext[] = [];
   let log = "";
-  server.stderr.on("data", (chunk) => (log += chunk));
-  server.stdout.on("data", (chunk) => (log += chunk));
-  const contexts = await Promise.all(
-    identities.map(async (identity) => {
+  server.stderr?.on("data", (chunk) => (log += chunk));
+  try {
+    const [port] = await Promise.race([
+      once(server, "message", { signal: AbortSignal.timeout(30_000) }),
+      once(server, "exit").then(() => {
+        throw new Error("Wedding browser server exited during startup. " + log);
+      }),
+    ]);
+    const base = "http://127.0.0.1:" + port;
+    if (!(await fetch(base)).ok)
+      throw new Error("Wedding browser server unavailable");
+    for (const identity of identities) {
       const context = await browser.newContext({ baseURL: base });
+      contexts.push(context);
       const signature = createHmac("sha256", secret)
         .update(identity.token)
         .digest("base64");
@@ -138,33 +135,33 @@ export async function weddingBrowser(
           url: base,
         },
       ]);
-      return context;
-    }),
-  );
-  try {
-    await expect
-      .poll(
-        async () => {
-          if (server.exitCode !== null) throw new Error(log);
-          return fetch(base).then(
-            (r) => r.ok,
-            () => false,
-          );
-        },
-        { timeout: 30_000 },
-      )
-      .toBe(true);
-    return { db, identities, contexts, weddingId, foreignWeddingId, close };
+    }
+    return {
+      base,
+      db,
+      identities,
+      contexts,
+      weddingId,
+      foreignWeddingId,
+      close,
+    };
   } catch (error) {
     await close();
     throw error;
   }
   async function close() {
-    await Promise.all(contexts.map((context) => context.close()));
-    if (server.exitCode === null) {
-      const exited = once(server, "exit");
-      server.kill();
-      await exited;
+    try {
+      await Promise.all(contexts.map((context) => context.close()));
+    } finally {
+      if (
+        server.pid &&
+        server.exitCode === null &&
+        server.signalCode === null
+      ) {
+        const exited = once(server, "exit");
+        server.kill();
+        await exited;
+      }
     }
   }
 }

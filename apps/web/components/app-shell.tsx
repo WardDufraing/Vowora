@@ -354,7 +354,7 @@ export function AppShell({
   const [guardLabels, setGuardLabels] = useState(defaultNavigationGuardLabels);
   const formRef = useRef<GuardedForm | null>(null);
   const formSaving = useRef(false);
-  const historyGuardRef = useRef(false);
+  const historyGuardRef = useRef<string | null>(null);
   const bypassHistoryRef = useRef(false);
   const guardedUrl = useRef("");
   useEffect(
@@ -362,7 +362,7 @@ export function AppShell({
       registerShellHistoryGuard(
         () =>
           guardedUrl.current === window.location.href &&
-          (historyGuardRef.current || bypassHistoryRef.current),
+          (historyGuardRef.current !== null || bypassHistoryRef.current),
       ),
     [],
   );
@@ -391,7 +391,7 @@ export function AppShell({
       return;
     }
     // Remove the guard's synthetic history entry before fetching the updated record.
-    historyGuardRef.current = false;
+    historyGuardRef.current = null;
     bypassHistoryRef.current = true;
     window.addEventListener("popstate", navigate, { once: true });
     window.history.back();
@@ -425,16 +425,19 @@ export function AppShell({
   useEffect(() => {
     if (dirty && !historyGuardRef.current) {
       guardedUrl.current = window.location.href;
+      // An accepted hard reload can leave a previous form's guard in
+      // history. Only this entry can complete the current return traversal.
+      const marker = crypto.randomUUID();
       window.history.pushState(
-        { ...window.history.state, voworaUnsavedGuard: true },
+        { ...window.history.state, voworaUnsavedGuard: marker },
         "",
         window.location.href,
       );
-      historyGuardRef.current = true;
+      historyGuardRef.current = marker;
     } else if (!dirty && historyGuardRef.current && !pendingNavigation) {
       bypassHistoryRef.current = true;
       window.history.back();
-      historyGuardRef.current = false;
+      historyGuardRef.current = null;
     }
   }, [dirty, pendingNavigation]);
 
@@ -482,20 +485,25 @@ export function AppShell({
   }, [dirty]);
 
   useEffect(() => {
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
       if (bypassHistoryRef.current) {
         bypassHistoryRef.current = false;
         return;
       }
       if (!dirty || !historyGuardRef.current) return;
-      window.history.forward();
-      // The return traversal also fires popstate. Keep the field that opened
-      // the prompt, even if its Save button now has focus.
+      if (event.state?.voworaUnsavedGuard !== historyGuardRef.current) {
+        if (!formSaving.current && !pendingNavigation) {
+          returnFocusRef.current =
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+        }
+        // forward() is asynchronous. Save and Discard navigate relative to
+        // the guard, so wait for its popstate before offering a decision.
+        window.history.forward();
+        return;
+      }
       if (formSaving.current || pendingNavigation) return;
-      returnFocusRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
       setNavigationSaveFailed(false);
       setPendingNavigation({ kind: "back" });
     };
@@ -509,7 +517,7 @@ export function AppShell({
       setPendingNavigation(null);
       if (pending.kind === "back") {
         bypassHistoryRef.current = true;
-        historyGuardRef.current = false;
+        historyGuardRef.current = null;
         // A tab opened directly on this page has only the page and its
         // synthetic guard entry. Going back two entries would do nothing.
         window.history.go(window.history.length === 2 ? -1 : -2);
