@@ -556,19 +556,17 @@ describe("Decision categories and consistency", () => {
         await other.categories({ action: "create", name: "Foreign category" })
       ).items.at(-1)!;
       const guest = createUuidV7();
-      await db
-        .insert(t.guestGroups)
-        .values({
-          id: guest,
-          weddingId: foreignWeddingId,
-          creatorActorId: actor.outsider,
-          requestId: randomUUID(),
-          requestFingerprint: "x".repeat(64),
-          name: "Foreign",
-          adults: 1,
-          children: 0,
-          confirmed: true,
-        });
+      await db.insert(t.guestGroups).values({
+        id: guest,
+        weddingId: foreignWeddingId,
+        creatorActorId: actor.outsider,
+        requestId: randomUUID(),
+        requestFingerprint: "x".repeat(64),
+        name: "Foreign",
+        adults: 1,
+        children: 0,
+        confirmed: true,
+      });
       for (const [statement, params] of [
         ["UPDATE decisions SET guest_group_id=$2 WHERE id=$1", [own.id, guest]],
         [
