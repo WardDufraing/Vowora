@@ -1,4 +1,4 @@
-import { useRef } from "react";
+import { useCallback, useId, useLayoutEffect, useRef } from "react";
 import type {
   GuestCatalog,
   GuestCollection,
@@ -19,6 +19,38 @@ export function active(filters: GuestFilter) {
   );
 }
 
+// Disabling a focused control or withholding a private label can move
+// focus to the body (or Radix's dialog). Restore only that lost focus.
+export function useFilterFocus(pending: boolean) {
+  const restore = useRef<(() => void) | null>(null);
+  useLayoutEffect(() => {
+    if (pending) return;
+    const recover = restore.current;
+    restore.current = null;
+    recover?.();
+  });
+  return useCallback(() => {
+    const field = document.activeElement;
+    if (
+      !(field instanceof HTMLElement) ||
+      !field.closest("[data-guest-controls]")
+    )
+      return;
+    const dialog = field.closest('[role="dialog"]');
+    restore.current = () => {
+      if (
+        document.activeElement !== document.body &&
+        document.activeElement !== dialog
+      )
+        return;
+      const target = field.isConnected
+        ? field
+        : document.getElementById(field.id);
+      target?.focus();
+    };
+  }, []);
+}
+
 export function DirectoryFilters({
   locale,
   catalog: source,
@@ -35,12 +67,13 @@ export function DirectoryFilters({
   const d = directoryMessages[locale],
     l = guestMessages[locale];
   const search = useRef<HTMLInputElement>(null);
+  const controlId = useId();
   // Keep the search field and native disclosures mounted through a
   // recheck, without rendering the previous private criteria or labels.
   const filters = checking ? emptyFilter : selection;
   const catalog = checking ? { ...source, labels: [] } : source;
   return (
-    <div className="guest-filters">
+    <div className="guest-filters" data-guest-controls>
       <div className="guest-toolbar">
         <label className="field">
           {d.search}
@@ -74,6 +107,7 @@ export function DirectoryFilters({
         </label>
       </div>
       <LabelFilter
+        controlId={controlId}
         catalog={catalog}
         locale={locale}
         selected={filters.labels}
@@ -88,6 +122,7 @@ export function DirectoryFilters({
                 className="button button--secondary"
                 type="button"
                 key={id}
+                id={controlId + "-remove-" + id}
                 onClick={() => {
                   search.current?.focus();
                   change({ ...filters, labels: toggle(filters.labels, id) });
@@ -107,6 +142,7 @@ export function DirectoryFilters({
           })}
           <button
             type="button"
+            id={controlId + "-clear"}
             onClick={() => {
               search.current?.focus();
               change(emptyFilter);

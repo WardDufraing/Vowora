@@ -117,11 +117,13 @@ export function toggle(ids: string[], id: string) {
   return ids.includes(id) ? ids.filter((v) => v !== id) : [...ids, id];
 }
 export function Choices({
+  controlId,
   labels,
   selected,
   set,
   locale,
 }: {
+  controlId?: string;
   labels: GuestLabel[];
   selected: string[];
   set: (ids: string[]) => void;
@@ -131,6 +133,7 @@ export function Choices({
     <label key={label.id} className="guest-confirm">
       <input
         type="checkbox"
+        id={controlId && controlId + "-label-" + label.id}
         checked={selected.includes(label.id)}
         onChange={() => set(toggle(selected, label.id))}
       />
@@ -139,11 +142,16 @@ export function Choices({
   ));
 }
 export function LabelFilter({
+  controlId,
   catalog,
   locale,
   selected,
   set,
-}: LabelProps & { selected: string[]; set: (ids: string[]) => void }) {
+}: LabelProps & {
+  controlId: string;
+  selected: string[];
+  set: (ids: string[]) => void;
+}) {
   const l = labelMessages[locale];
   return (
     <details className="guest-filter">
@@ -163,6 +171,7 @@ export function LabelFilter({
               <fieldset key={type}>
                 <legend>{l[type]}</legend>
                 <Choices
+                  controlId={controlId}
                   labels={labels}
                   selected={selected}
                   set={set}

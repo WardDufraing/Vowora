@@ -17,6 +17,7 @@ import {
   DirectoryFilters,
   active,
   emptyFilter,
+  useFilterFocus,
 } from "./directory";
 import { GuestPanel } from "./panel";
 import { Summary } from "./labels";
@@ -81,6 +82,7 @@ function GuestDirectory({
   const heading = useRef<HTMLHeadingElement>(null);
   const number = new Intl.NumberFormat(locale);
   const checking = status === "checking";
+  const rememberFocus = useFilterFocus(checking);
   const busy = status === "loading" || checking || undoStatus === "pending";
   function load(page: string[], saved = false) {
     setStatus("loading");
@@ -167,6 +169,7 @@ function GuestDirectory({
       });
     }
     function recheck() {
+      rememberFocus();
       // Even if a fast response is batched with the loading state, a fresh
       // read must replace the detail and invalidate the last export count.
       setPanelRevision((version) => version + 1);
@@ -195,7 +198,7 @@ function GuestDirectory({
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [api, tag, cursors, filter, filtered, deny]);
+  }, [api, tag, cursors, filter, filtered, deny, rememberFocus]);
   // Only restore the order immediately preceding this successful write.
   // Never substitute a newer version obtained by a directory refresh.
   async function undoReorder() {

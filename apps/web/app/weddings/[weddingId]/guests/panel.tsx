@@ -18,7 +18,7 @@ import type { AppLocale } from "../../../../i18n/messages";
 import { directoryMessages } from "../../../../lib/guest-directory-messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
-import { DirectoryFilters } from "./directory";
+import { DirectoryFilters, useFilterFocus } from "./directory";
 import { Summary } from "./labels";
 
 type PanelProps = {
@@ -183,6 +183,7 @@ function ExportPreview({
     value: Result;
   }>();
   const result = selection?.revision === revision ? selection.value : undefined;
+  const rememberFocus = useFilterFocus(checking || result === "loading");
   const request = useRef<AbortController | null>(null);
   useLayoutEffect(() => () => request.current?.abort(), [revision]);
   function setResult(value: Result) {
@@ -193,6 +194,7 @@ function ExportPreview({
     setSelection(undefined);
   }
   async function check() {
+    rememberFocus();
     const controller = new AbortController();
     request.current = controller;
     setResult("loading");
@@ -225,7 +227,7 @@ function ExportPreview({
     <>
       <Dialog.Title>{d.preview}</Dialog.Title>
       <Dialog.Description>{d.description}</Dialog.Description>
-      <fieldset disabled={result === "loading"}>
+      <fieldset data-guest-controls disabled={result === "loading"}>
         <legend>{d.format}</legend>
         <label className="field">
           <span className="sr-only">{d.format}</span>

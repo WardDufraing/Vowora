@@ -837,6 +837,42 @@ it("cancels a stale preview check on return and never exposes a denied directory
   expect(document.body).not.toHaveTextContent(group.name);
 });
 
+it("does not restore a removed label or transfer its focus to another filter", async () => {
+  const hidden = {
+    ...directory,
+    catalog: {
+      ...directory.catalog,
+      version: 1,
+      labels: directory.catalog.labels.map((label) =>
+        label.id === "vegan" ? { ...label, hidden: true } : label,
+      ),
+    },
+    dietary: [],
+  };
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+      .mockResolvedValueOnce(Response.json({ data: hidden, meta }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 })),
+  );
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  const vegan = screen.getByRole("checkbox", { name: /Vegan/ });
+  vegan.focus();
+  expect(vegan).toHaveFocus();
+  fireEvent(window, new Event("focus"));
+  const remaining = await screen.findByRole("checkbox", { name: /Vegetarian/ });
+  expect(screen.queryByRole("checkbox", { name: /Vegan/ })).toBeNull();
+  expect(document.body).toHaveFocus();
+  remaining.focus();
+  fireEvent(window, new Event("focus"));
+  await screen.findByText(guestMessages.en.denied);
+  expect(remaining).not.toBeInTheDocument();
+  expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
 it("withholds the export draft and count until a fresh directory response", async () => {
   const snapshot = () => Response.json({ data: directory, meta });
   let finish!: (response: Response) => void;

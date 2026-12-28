@@ -1505,7 +1505,7 @@ for (const [leave, decision] of [
       if (leave === "Back") {
         await expect
           .poll(() => page.evaluate(() => history.state?.voworaUnsavedGuard))
-          .toBe(true);
+          .toEqual(expect.any(String));
         await page.goBack();
       } else if (leave === "Escape") await page.keyboard.press("Escape");
       else await button("Close").click();
@@ -1558,6 +1558,119 @@ for (const [leave, decision] of [
     });
   });
 }
+
+test("Back after accepting a dirty reload returns to the current draft and its field", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ page, path }) => {
+    await page.goto(path);
+    const add = page.getByRole("button", { name: "Add group" });
+    const children = page.getByRole("textbox", { name: "Children" });
+    const marker = () => page.evaluate(() => history.state?.voworaUnsavedGuard);
+    await add.click();
+    await children.fill("1");
+    await expect.poll(marker).toEqual(expect.any(String));
+    const before = await marker();
+    const dialog = page.waitForEvent("dialog");
+    const reload = page.reload();
+    const confirm = await dialog;
+    expect(confirm.type()).toBe("beforeunload");
+    await confirm.accept();
+    await reload;
+    await add.click();
+    await children.fill("2");
+    await expect(children).toBeFocused();
+    await expect
+      .poll(async () => {
+        const value = await marker();
+        return typeof value === "string" && value !== before;
+      })
+      .toBe(true);
+    const current = await marker();
+    await page.goBack();
+    const stay = page.getByRole("button", { name: "Stay" });
+    await expect(stay).toBeVisible();
+    await stay.click();
+    await expect(children).toBeFocused();
+    await expect(children).toHaveValue("2");
+    expect(current).not.toEqual(before);
+    expect(await marker()).toBe(current);
+  });
+});
+
+test("mobile keyboard focus survives private filter and export checks unless the member moves it", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async ({ base, page, path, api }) => {
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const recheck = async () => {
+      const read = page.waitForResponse(base + api);
+      await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+      expect((await read).status()).toBe(200);
+      await expect(page.locator(".guest-totals")).toBeVisible();
+    };
+    const confirmation = page.getByRole("combobox", { name: "Confirmation" });
+    const vegan = page.getByRole("checkbox", { name: /Vegan/ });
+    await page.getByText("Filter by label").click();
+    for (const control of [confirmation, vegan]) {
+      await control.focus();
+      await recheck();
+      await expect(control).toBeFocused();
+    }
+    await page.getByRole("button", { name: "Export preview" }).click();
+    const dialog = page.getByRole("dialog");
+    const format = dialog.getByRole("combobox", { name: "File format" });
+    const capacity = dialog.getByRole("checkbox", { name: /capacity/ });
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await dialog.getByText("Filter by label").click();
+    await format.selectOption("xlsx");
+    await capacity.check();
+    await confirmation.selectOption("true");
+    await vegan.check();
+    for (const control of [format, capacity, confirmation, vegan, check]) {
+      await control.focus();
+      await recheck();
+      await expect(control).toBeFocused();
+    }
+    await page.keyboard.press("Enter");
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 0");
+    await expect(check).toBeFocused();
+    await page.keyboard.press("Tab");
+    const close = dialog.getByRole("button", { name: "Close" });
+    await expect(close).toBeFocused();
+
+    await vegan.focus();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    await page.route(
+      base + api,
+      async (route) => {
+        await held;
+        await route.continue();
+      },
+      { times: 1 },
+    );
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    try {
+      await expect(check).toBeDisabled();
+      await expect(vegan).toHaveCount(0);
+      await expect(confirmation).toHaveValue("");
+      await expect(format).toHaveValue("pdf");
+      await expect(capacity).not.toBeChecked();
+      await close.focus();
+    } finally {
+      release();
+    }
+    await expect(vegan).toBeChecked();
+    await expect(close).toBeFocused();
+    await expect(confirmation).toHaveValue("true");
+    await expect(format).toHaveValue("xlsx");
+    await expect(capacity).toBeChecked();
+  });
+});
 
 test("mobile rechecks refresh details, invalidate export counts and preserve directory context", async ({
   browser,
