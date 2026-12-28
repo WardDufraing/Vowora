@@ -6,6 +6,8 @@ import {
   guestGroupResponseSchema,
   updateGuestGroupSchema,
   guestQuerySchema,
+  guestFilterSchema,
+  guestExportSchema,
   openApiDocument,
 } from "./index.js";
 
@@ -107,4 +109,50 @@ it("limits the authorized record snapshot to the label list and version", () => 
       data: { ...record, catalog: { ...catalog, assigned: ["vegan"] } },
     }).success,
   ).toBe(false);
+});
+
+it("keeps all private filters in strict POST bodies and limits export options", () => {
+  const filters = { labels: ["vegan"], search: " Group ", confirmed: false };
+  expect(guestFilterSchema.parse(filters)).toEqual({
+    ...filters,
+    search: "Group",
+  });
+  expect(guestFilterSchema.parse({ labels: [] })).toEqual({
+    labels: [],
+    search: "",
+  });
+  for (const patch of [
+    { search: "a".repeat(201) },
+    { search: "a\0" },
+    { confirmed: "false" },
+    { labels: ["vegan", "vegan"] },
+    { weddingId: create.requestId },
+  ]) {
+    expect(guestFilterSchema.safeParse({ ...filters, ...patch }).success).toBe(
+      false,
+    );
+  }
+  for (const key of Object.keys(filters))
+    expect(guestQuerySchema.safeParse({ [key]: "private" }).success).toBe(
+      false,
+    );
+  const preview = {
+    filters,
+    format: "xlsx",
+    includeCapacity: true,
+    catalogVersion: 1,
+  };
+  expect(guestExportSchema.parse(preview).filters.search).toBe("Group");
+  for (const patch of [
+    { format: "csv" },
+    { includeCapacity: 1 },
+    { catalogVersion: -1 },
+    { preset: true },
+    { cursor: "page" },
+    { send: true },
+  ]) {
+    expect(guestExportSchema.safeParse({ ...preview, ...patch }).success).toBe(
+      false,
+    );
+  }
 });

@@ -2,7 +2,9 @@ import { createHash } from "node:crypto";
 import { z } from "zod";
 import {
   guestLabelCommandSchema,
-  guestLabelFilterSchema,
+  guestFilterSchema,
+  guestExportSchema,
+  guestExportPreviewResponseSchema,
   guestLabelResponseSchema,
   createGuestGroupSchema,
   updateGuestGroupSchema,
@@ -18,6 +20,7 @@ import {
   updateGuestGroup,
   readGuestGroup,
   listGuestGroups,
+  previewGuestExport,
 } from "@vowora/database";
 import {
   ServerAuthorizationError,
@@ -40,7 +43,14 @@ export function guestSessionTag(sessionId: string, weddingId: string) {
 export async function guestRequest(
   request: Request,
   params: { weddingId: string; groupId?: string },
-  operation: "filter" | "labels" | "list" | "create" | "read" | "update",
+  operation:
+    | "export-preview"
+    | "filter"
+    | "labels"
+    | "list"
+    | "create"
+    | "read"
+    | "update",
 ) {
   const correlationId = correlationIdFor(request);
   const meta = { correlationId };
@@ -81,13 +91,11 @@ export async function guestRequest(
     const db = getRuntimeDatabase().database;
     const search = new URL(request.url).searchParams;
     if (operation === "list" || operation === "filter") {
-      // Dietary selections stay out of URLs and signed cursor payloads.
-      const labels =
+      // Names and dietary selections stay out of URLs and cursor payloads.
+      const filters =
         operation === "filter"
-          ? guestLabelFilterSchema.parse(
-              await request.json().catch(() => undefined),
-            ).labels
-          : [];
+          ? guestFilterSchema.parse(await request.json().catch(() => undefined))
+          : { labels: [], search: "" };
       if (search.size !== new Set(search.keys()).size) return invalid();
       const query = guestQuerySchema.parse(Object.fromEntries(search));
       const limit = Number(query.limit);
@@ -96,13 +104,13 @@ export async function guestRequest(
         actorId,
         weddingId,
         limit,
-        labels,
+        filters,
       );
       const { next, ...page } = await listGuestGroups(db, {
         actorId,
         weddingId,
         limit,
-        labels,
+        ...filters,
         ...(query.cursor ? { page: cursor.decode(query.cursor) } : {}),
       });
       return jsonResponse(
@@ -114,6 +122,20 @@ export async function guestRequest(
       );
     }
     if (search.size) return invalid();
+    if (operation === "export-preview") {
+      const options = guestExportSchema.parse(
+        await request.json().catch(() => undefined),
+      );
+      const data = await previewGuestExport(db, {
+        actorId,
+        weddingId,
+        options,
+      });
+      return jsonResponse(
+        guestExportPreviewResponseSchema.parse({ data, meta }),
+        correlationId,
+      );
+    }
     const groupId =
       operation === "create" || operation === "labels"
         ? undefined

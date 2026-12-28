@@ -1,5 +1,7 @@
 import {
   guestCollectionSchema,
+  guestFilterSchema,
+  guestExportSchema,
   guestGroupSchema,
   createGuestGroupSchema,
   updateGuestGroupSchema,
@@ -9,7 +11,6 @@ export * from "./guest-labels.js";
 import {
   guestCatalogSchema,
   guestLabelCommandSchema,
-  guestLabelFilterSchema,
   guestLabelResultSchema,
 } from "./guest-labels.js";
 import { z } from "zod";
@@ -820,6 +821,10 @@ export const guestGroupResponseSchema = z.strictObject({
       .pick({ version: true, labels: true })
       .optional(),
   }),
+  meta: responseMetadataSchema,
+});
+export const guestExportPreviewResponseSchema = z.strictObject({
+  data: z.strictObject({ matchingGroups: z.int().nonnegative() }),
   meta: responseMetadataSchema,
 });
 export const guestCollectionResponseSchema = z.strictObject({
@@ -2585,6 +2590,26 @@ export const openApiDocument = {
         "GuestCollectionResponse",
       ),
     },
+    "/api/v1/weddings/{weddingId}/guests/export-preview": {
+      parameters: [
+        {
+          name: "weddingId",
+          in: "path",
+          required: true,
+          schema: { type: "string", format: "uuid" },
+        },
+      ],
+      post: {
+        ...guestWrite(
+          "previewGuestExport",
+          "GuestExport",
+          "200",
+          "GuestExportPreviewResponse",
+        ),
+        description:
+          "Requires Guests View and Download/Export. Counts all matching groups without generating a file or granting future access.",
+      },
+    },
     "/api/v1/weddings/{weddingId}/guests/labels": {
       parameters: [
         {
@@ -3130,7 +3155,11 @@ export const openApiDocument = {
       GuestLabelCommand: z.toJSONSchema(guestLabelCommandSchema, {
         io: "input",
       }),
-      GuestLabelFilter: z.toJSONSchema(guestLabelFilterSchema, { io: "input" }),
+      GuestExport: z.toJSONSchema(guestExportSchema, { io: "input" }),
+      GuestExportPreviewResponse: z.toJSONSchema(
+        guestExportPreviewResponseSchema,
+      ),
+      GuestLabelFilter: z.toJSONSchema(guestFilterSchema, { io: "input" }),
       GuestLabelResponse: z.toJSONSchema(guestLabelResponseSchema),
       CreateGuestGroup: {
         ...z.toJSONSchema(createGuestGroupSchema, { io: "input" }),

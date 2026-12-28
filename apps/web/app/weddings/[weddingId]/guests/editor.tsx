@@ -389,7 +389,7 @@ export function GuestEditor({
       <Dialog.Portal>
         <Dialog.Overlay className="dialog__overlay" />
         <Dialog.Content
-          className="dialog__content guest-editor"
+          className="dialog__content guest-editor guest-panel"
           lang={locale}
           onCloseAutoFocus={(event) => {
             event.preventDefault();

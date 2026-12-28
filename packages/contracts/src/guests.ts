@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { guestDetailsSchema, guestCatalogSchema } from "./guest-labels.js";
+import {
+  guestLabelFilterSchema,
+  guestDetailsSchema,
+  guestCatalogSchema,
+} from "./guest-labels.js";
 
 // Match PostgreSQL integer storage for each independent quantity. Their sum
 // (and the wedding-wide totals) may exceed the single-column range.
@@ -36,6 +40,25 @@ export const guestQuerySchema = z.strictObject({
     .default("25"),
   cursor: z.string().min(1).max(2048).optional(),
 });
+// Only POST bodies carry guest names or dietary selections.
+export const guestFilterSchema = guestLabelFilterSchema.extend({
+  search: z
+    .string()
+    .trim()
+    .max(200)
+    .regex(/^[^\0]*$/)
+    .default(""),
+  confirmed: z.boolean().optional(),
+});
+export type GuestFilter = z.infer<typeof guestFilterSchema>;
+export const guestExportSchema = z.strictObject({
+  filters: guestFilterSchema,
+  format: z.enum(["pdf", "xlsx"]),
+  includeCapacity: z.boolean(),
+  catalogVersion: z.int32().nonnegative(),
+});
+export type GuestExport = z.infer<typeof guestExportSchema>;
+
 const headcount = z.strictObject({
   adults: z.int().nonnegative(),
   children: z.int().nonnegative(),
@@ -46,6 +69,22 @@ export const guestCollectionSchema = z.strictObject({
   items: z.array(guestGroupSchema).max(100),
   nextCursor: z.string().nullable(),
   editable: z.boolean(),
+  exportable: z.boolean(),
+  matchingGroups: z.int().nonnegative(),
+  attendance: z.array(
+    z.strictObject({
+      id: guestLabelFilterSchema.shape.labels.element,
+      confirmed: headcount,
+      unconfirmed: headcount,
+    }),
+  ),
+  dietary: z.array(
+    z.strictObject({
+      id: guestLabelFilterSchema.shape.labels.element,
+      confirmed: z.int().nonnegative(),
+      unconfirmed: z.int().nonnegative(),
+    }),
+  ),
   totals: z.strictObject({
     confirmed: headcount,
     unconfirmed: headcount,

@@ -10,7 +10,15 @@ import { UsersRound } from "lucide-react";
 import type { AppLocale } from "../../../../i18n/messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
-import { Summary, LabelFilter } from "./labels";
+import { directoryMessages } from "../../../../lib/guest-directory-messages";
+import {
+  CategoryTotals,
+  DirectoryFilters,
+  active,
+  emptyFilter,
+} from "./directory";
+import { GuestPanel } from "./panel";
+import { Summary } from "./labels";
 import { postLabelChange, type ReorderUndo } from "./catalog";
 import { Manager } from "./manager";
 import { GuestEditor } from "./editor";
@@ -27,7 +35,11 @@ export function Guests({
   const l = guestMessages[locale],
     labels = labelMessages[locale];
   const [managing, setManaging] = useState(false);
-  const [filter, setFilter] = useState<string[]>([]);
+  const d = directoryMessages[locale];
+  const [filter, setFilter] = useState(emptyFilter);
+  const [panel, setPanel] = useState<string>();
+  const [changed, setChanged] = useState(false);
+  const filtered = active(filter);
   const api = `/api/v1/weddings/${weddingId}/guests`;
   const [results, setResults] = useState<GuestCollection>();
   const [status, setStatus] = useState<
@@ -48,6 +60,7 @@ export function Guests({
   function load(page: string[], saved = false) {
     setStatus("loading");
     setSaved(saved);
+    setChanged(false);
     setCatalogSaved(false);
     setUndo(undefined);
     setUndoStatus(undefined);
@@ -59,16 +72,14 @@ export function Guests({
     async function read() {
       const response = await fetch(
         api +
-          (filter.length ? "/filter" : "") +
+          (filtered ? "/filter" : "") +
           (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""),
         {
           cache: "no-store",
-          ...(filter.length
-            ? { method: "POST", body: JSON.stringify({ labels: filter }) }
-            : {}),
+          ...(filtered ? { method: "POST", body: JSON.stringify(filter) } : {}),
           headers: {
             "x-vowora-guest-session": tag,
-            ...(filter.length ? { "content-type": "application/json" } : {}),
+            ...(filtered ? { "content-type": "application/json" } : {}),
           },
           signal: controller.signal,
         },
@@ -88,19 +99,8 @@ export function Guests({
         await response.json(),
       );
       if (controller.signal.aborted) return;
-      // A deleted label or the last removal of a hidden assignment can
-      // retire a filter while the editor is open.
-      const available = filter.filter((id) =>
-        data.catalog.labels.some(
-          (l) =>
-            l.id === id && (!l.hidden || data.catalog.assigned.includes(id)),
-        ),
-      );
-      if (available.length !== filter.length) {
-        setFilter(available);
-        setCursors([]);
-        return;
-      }
+      // Never silently drop a retired label and broaden the selection.
+      // Keep the unavailable criterion visible until the user removes it.
       if (!data.items.length && cursor) {
         setCursors(cursors.slice(0, -1));
         return;
@@ -121,13 +121,18 @@ export function Guests({
       setStatus("loading");
       void read().catch(failed);
     }
-    if (navigator.onLine) refresh();
-    else failed();
+    // Avoid a database search for every keypress. A newer query also
+    // cancels an already-started request before it can replace the page.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!navigator.onLine) failed();
+    else if (filter.search.trim()) timer = setTimeout(refresh, 200);
+    else refresh();
     return () => {
+      clearTimeout(timer);
       controller.abort();
       window.removeEventListener("online", refresh);
     };
-  }, [api, tag, cursors, filter]);
+  }, [api, tag, cursors, filter, filtered]);
   // Only restore the order immediately preceding this successful write.
   // Never substitute a newer version obtained by a directory refresh.
   async function undoReorder() {
@@ -162,6 +167,7 @@ export function Guests({
     previousOrder?: ReorderUndo,
   ) {
     setEditing(undefined);
+    setPanel(undefined);
     setManaging(false);
     if (outcome === "denied") {
       setResults(undefined);
@@ -185,12 +191,35 @@ export function Guests({
           catalog={results.catalog}
           locale={locale}
           details={group.details}
-          filter={filter}
+          compact
+          filter={filter.labels}
+          search={filter.search}
         />
       )
     );
   }
 
+  function openPanel(target: string, button: HTMLButtonElement) {
+    trigger.current = button;
+    setChanged(false);
+    setPanel(target);
+  }
+  function actions(group: GuestGroup) {
+    return (
+      <>
+        <button
+          type="button"
+          className="button button--secondary"
+          disabled={busy}
+          aria-label={d.view + " " + group.name}
+          onClick={(e) => openPanel(group.id, e.currentTarget)}
+        >
+          {d.view}
+        </button>
+        {action(group)}
+      </>
+    );
+  }
   function action(group: GuestGroup | "new") {
     if (!results?.editable) return null;
     return (
@@ -229,6 +258,16 @@ export function Guests({
           {l.title}
         </h1>
         <div className="button-row">
+          {results?.exportable && (
+            <button
+              type="button"
+              disabled={busy}
+              className="button button--secondary"
+              onClick={(e) => openPanel("export", e.currentTarget)}
+            >
+              {d.preview}
+            </button>
+          )}
           {results?.editable && (
             <button
               type="button"
@@ -273,6 +312,7 @@ export function Guests({
       {undoStatus === "failed" && <p role="alert">{labels.failed}</p>}
       {undoStatus === "unavailable" && <p role="alert">{labels.unavailable}</p>}
       {undoStatus === "restored" && <p role="status">{labels.restored}</p>}
+      {changed && status === "ready" && <p role="alert">{d.changed}</p>}
       {saved && <p role="status">{l.saved}</p>}
       {busy && (
         <p role="status">{undoStatus === "pending" ? l.saving : l.loading}</p>
@@ -305,16 +345,24 @@ export function Guests({
               );
             })}
           </dl>
-          <LabelFilter
+          <CategoryTotals results={results} locale={locale} />
+          <DirectoryFilters
             catalog={results.catalog}
             locale={locale}
-            selected={filter}
-            set={(ids) => {
-              setFilter(ids);
+            filters={filter}
+            change={(criteria) => {
+              setFilter(criteria);
               load([]);
             }}
           />
-          {!results.items.length && filter.length ? (
+          <p role="status">
+            {!busy && (
+              <>
+                {d.results} · {number.format(results.matchingGroups)}
+              </>
+            )}
+          </p>
+          {busy ? null : !results.items.length && filtered ? (
             <p role="status">{labels.none}</p>
           ) : !results.items.length ? (
             <div className="mobile-record">
@@ -333,11 +381,9 @@ export function Guests({
                       <th scope="col">{l.adults}</th>
                       <th scope="col">{l.children}</th>
                       <th scope="col">{l.status}</th>
-                      {results.editable && (
-                        <th scope="col">
-                          <span className="sr-only">{l.edit}</span>
-                        </th>
-                      )}
+                      <th scope="col">
+                        <span className="sr-only">{d.view}</span>
+                      </th>
                     </tr>
                   </thead>
                   <tbody>
@@ -350,7 +396,7 @@ export function Guests({
                         <td>{number.format(group.adults)}</td>
                         <td>{number.format(group.children)}</td>
                         <td>{group.confirmed ? l.confirmed : l.unconfirmed}</td>
-                        {results.editable && <td>{action(group)}</td>}
+                        <td>{actions(group)}</td>
                       </tr>
                     ))}
                   </tbody>
@@ -366,7 +412,7 @@ export function Guests({
                       {l.adults} {number.format(group.adults)} · {l.children}{" "}
                       {number.format(group.children)}
                     </p>
-                    {action(group)}
+                    <div className="button-row">{actions(group)}</div>
                   </article>
                 ))}
               </div>
@@ -395,6 +441,24 @@ export function Guests({
             </>
           )}
         </>
+      )}
+      {panel && results && (
+        <GuestPanel
+          target={panel}
+          api={api}
+          tag={tag}
+          catalog={results.catalog}
+          filters={filter}
+          locale={locale}
+          restoreFocus={restoreFocus}
+          close={(outcome) => {
+            if (outcome === "changed") {
+              setResults(undefined);
+              close("refresh");
+              setChanged(true);
+            } else close(outcome);
+          }}
+        />
       )}
       {managing && results && (
         <Manager

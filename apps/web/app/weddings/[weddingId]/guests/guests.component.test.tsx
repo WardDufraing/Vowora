@@ -1,3 +1,4 @@
+import { directoryMessages } from "../../../../lib/guest-directory-messages";
 import { defaultGuestLabels } from "@vowora/contracts";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
@@ -34,6 +35,10 @@ const data = {
   },
   items: [],
   editable: false,
+  exportable: false,
+  matchingGroups: 0,
+  attendance: [],
+  dietary: [],
   totals: { confirmed: zero, unconfirmed: zero, listed: zero },
   nextCursor: null,
 };
@@ -780,5 +785,138 @@ it("undo carries the opening order, returned version and session and respects re
       action: "order",
       parts: ["ceremony", "reception", "dinner", "dance"],
     },
+  });
+});
+
+it.each(["en", "nl", "fr", "de"] as const)(
+  "localizes the directory and keeps the preview limited to exportable readers in %s",
+  async (locale) => {
+    const d = directoryMessages[locale],
+      l = guestMessages[locale];
+    const snapshot = {
+      ...data,
+      exportable: true,
+      catalog: { ...data.catalog, labels: defaultGuestLabels() },
+      items: [group],
+      matchingGroups: 1,
+    };
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(Response.json({ data: snapshot, meta }))
+      .mockResolvedValueOnce(new Response(null, { status: 503 }))
+      .mockResolvedValueOnce(
+        Response.json({ data: { matchingGroups: 1 }, meta }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 403 }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale={locale} />);
+    await screen.findByRole("searchbox", { name: d.search });
+    expect(screen.getByRole("combobox", { name: l.status })).toHaveValue("");
+    expect(screen.getByText(d.categories)).toBeInTheDocument();
+    expect(screen.queryByText(l.add)).toBeNull();
+    expect(
+      screen.getAllByRole("button", { name: d.view + " " + group.name }),
+    ).toHaveLength(2);
+    fireEvent.click(screen.getByRole("button", { name: d.preview }));
+    await screen.findByRole("dialog", { name: d.preview });
+    fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+    const check = screen.getByRole("button", { name: d.check });
+    fireEvent.click(check);
+    await screen.findByText(d.error);
+    fireEvent.click(check);
+    await waitFor(() =>
+      expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 1"),
+    );
+    fireEvent.click(check);
+    await screen.findByText(l.denied);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByText(group.name)).toBeNull();
+    expect(screen.queryByText(d.preview)).toBeNull();
+    expect(fetch.mock.calls[1][1].headers["x-vowora-guest-session"]).toBe(
+      "session",
+    );
+    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+      format: "pdf",
+      includeCapacity: true,
+      catalogVersion: 0,
+      filters: { search: "", labels: [] },
+    });
+  },
+);
+
+it("retains a deleted active criterion until explicitly cleared", async () => {
+  const id = "019a1f5e-70a0-7000-8000-000000000022";
+  const label = {
+    id,
+    name: "Family",
+    type: "general",
+    color: "#123456",
+    hidden: false,
+  };
+  const before = {
+    ...data,
+    catalog: { ...data.catalog, labels: [label] },
+    items: [group],
+    matchingGroups: 1,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: before, meta }))
+    .mockResolvedValueOnce(Response.json({ data, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...before, catalog: data.catalog }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Family/ }));
+  await screen.findByText(labelMessages.en.none);
+  expect(
+    screen.getByRole("button", { name: /Unknown label/ }),
+  ).toBeInTheDocument();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  fireEvent.click(screen.getByRole("button", { name: labelMessages.en.clear }));
+  await screen.findByRole("rowheader", { name: group.name });
+  expect(fetch).toHaveBeenCalledTimes(3);
+});
+
+it("reuses filters on Next and resets the cursor when confirmation changes", async () => {
+  const catalog = { ...data.catalog, labels: defaultGuestLabels() };
+  const page = (name: string, nextCursor: string | null) =>
+    Response.json({
+      meta,
+      data: {
+        ...data,
+        catalog,
+        items: [{ ...group, name }],
+        nextCursor,
+        matchingGroups: 2,
+      },
+    });
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(page("First", "unfiltered"))
+    .mockResolvedValueOnce(page("Filtered", "bound"))
+    .mockResolvedValueOnce(page("Next group", null))
+    .mockResolvedValueOnce(page("Confirmed first", null));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(labelMessages.en.filter));
+  fireEvent.click(screen.getByRole("checkbox", { name: /Vegan/ }));
+  await screen.findByRole("rowheader", { name: "Filtered" });
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  await screen.findByRole("rowheader", { name: "Next group" });
+  expect(fetch.mock.calls[2][0]).toMatch(/\/filter\?cursor=bound$/);
+  expect(fetch.mock.calls[2][1].body).toBe(fetch.mock.calls[1][1].body);
+  fireEvent.change(screen.getByRole("combobox", { name: "Confirmation" }), {
+    target: { value: "true" },
+  });
+  await screen.findByRole("rowheader", { name: "Confirmed first" });
+  expect(fetch.mock.calls[3][0]).toMatch(/\/filter$/);
+  expect(JSON.parse(fetch.mock.calls[3][1].body)).toEqual({
+    labels: ["vegan"],
+    search: "",
+    confirmed: true,
   });
 });

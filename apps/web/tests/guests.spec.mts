@@ -271,21 +271,22 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             expect(await response.text()).not.toContain(name);
           }
         }
-        const setView = async (allow: boolean) =>
+        const setView = async (allow: boolean, downloads = false) =>
           client.query(
             "update wedding_memberships set permission_overrides=$1::jsonb,permission_scope_version=permission_scope_version+1 where id=$2",
             [
               JSON.stringify(
-                allow
-                  ? [
-                      {
-                        area: "guests",
-                        action: "view",
-                        effect: "allow",
-                        scope: "workspace",
-                      },
-                    ]
-                  : [],
+                (allow
+                  ? downloads
+                    ? ["view", "download_export"]
+                    : ["view"]
+                  : []
+                ).map((action) => ({
+                  area: "guests",
+                  action,
+                  effect: "allow",
+                  scope: "workspace",
+                })),
               ),
               identities[2].membershipId,
             ],
@@ -300,6 +301,46 @@ test("guest totals, confirmation, conflict recovery and current access from the 
         expect(
           (await helper.request.patch(url, { headers, data: patch })).status(),
         ).toBe(403);
+        await test.step("Recheck open details and export preparation as permission changes", async () => {
+          const preview = viewer.getByRole("button", {
+            name: "Export preview",
+          });
+          await expect(preview).toHaveCount(0);
+          const data = {
+            catalogVersion: 0,
+            filters: { labels: [], search: name },
+            includeCapacity: false,
+            format: "pdf",
+          };
+          for (const context of [helper, foreign]) {
+            const denied = await context.request.post(api + "/export-preview", {
+              headers,
+              data,
+            });
+            expect(denied.status()).toBe(403);
+            expect(await denied.text()).not.toContain(name);
+          }
+          await viewer.getByRole("button", { name: /View details/ }).click();
+          await expect(viewer.getByRole("dialog")).toHaveAccessibleName(name);
+          await setView(false);
+          await viewer.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect(
+            viewer.getByText("These guests are unavailable."),
+          ).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          expect(await viewer.content()).not.toContain(name);
+          await setView(true, true);
+          await viewer.reload();
+          await preview.click();
+          await setView(true);
+          await viewer.getByRole("button", { name: "Check selection" }).click();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
+          await expect(preview).toHaveCount(0);
+          await expect(
+            viewer.getByRole("button", { name: /Edit group/ }),
+          ).toHaveCount(0);
+        });
         await viewer.goto("/weddings/" + weddingId + "/dashboard");
         await setView(false);
         await viewer.goBack();
@@ -1399,3 +1440,191 @@ for (const [leave, decision] of [
     });
   });
 }
+
+test("mobile name search, combined filters, private cursors, detail focus and per-export preview", async ({
+  browser,
+}) => {
+  test.setTimeout(60_000);
+  await withDirectory(browser, async ({ page, partner, path, api }) => {
+    const headers = { origin: base };
+    const details = {
+      labels: ["dinner", "ceremony"],
+      dietary: [
+        { id: "vegan", count: 2 },
+        { id: "vegetarian", count: 3 },
+      ],
+      people: [
+        {
+          id: randomUUID(),
+          age: "adult",
+          number: 1,
+          name: "Match guest",
+          labels: ["vegan"],
+        },
+      ],
+    };
+    for (const [name, confirmed] of [
+      ["Alpha", true],
+      ["Beta", false],
+      ["Match group", true],
+    ] as const) {
+      const response = await partner.request.post(api, {
+        headers,
+        data: {
+          ...initial,
+          name,
+          confirmed,
+          requestId: randomUUID(),
+          catalogVersion: 0,
+          details,
+        },
+      });
+      expect(response.status()).toBe(201);
+    }
+    const filters = {
+      search: "match",
+      confirmed: true,
+      labels: ["vegan", "dinner"],
+    };
+    const first = await partner.request.post(api + "/filter?limit=1", {
+      headers,
+      data: filters,
+    });
+    expect(first.headers()["cache-control"]).toContain("no-store");
+    const { data } = await first.json();
+    expect(data.matchingGroups).toBe(2);
+    expect(data.items[0].name).toBe("Alpha");
+    const cursor = data.nextCursor;
+    expect(
+      Buffer.from(cursor.split(".")[0], "base64url").toString(),
+    ).not.toMatch(/match|vegan|dinner|guest/i);
+    const next = api + "/filter?limit=1&cursor=" + encodeURIComponent(cursor);
+    for (const patch of [
+      { search: "Match guest" },
+      { confirmed: false },
+      { labels: [] },
+    ]) {
+      expect(
+        (
+          await partner.request.post(next, {
+            headers,
+            data: { ...filters, ...patch },
+          })
+        ).status(),
+      ).toBe(400);
+    }
+    expect(
+      (
+        await (
+          await partner.request.post(next, { headers, data: filters })
+        ).json()
+      ).data.items[0].name,
+    ).toBe("Match group");
+    await page.setViewportSize({ width: 320, height: 740 });
+    await page.goto(path);
+    const search = page.getByRole("searchbox");
+    await search.pressSequentially("mAtCh");
+    await expect(page.getByText("Matching groups · 3")).toBeVisible();
+    await expect(search).toBeFocused();
+    await page
+      .getByRole("combobox", { name: "Confirmation" })
+      .selectOption("true");
+    await page.getByText("Filter by label").click();
+    await page.getByRole("checkbox", { name: /Vegan/ }).check();
+    await page.getByRole("checkbox", { name: /Dinner/ }).check();
+    await expect(page.getByText("Matching groups · 2")).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByRole("article").first().locator("mark")).toHaveText(
+      "Match guest",
+    );
+    await page.getByText("Totals by event and dietary requirement").click();
+    const counts = page.locator(".guest-categories");
+    await expect(counts.first()).toContainText(
+      /Dinner[\s\S]*Confirmed 6 · Adults 4 · Children 2[\s\S]*Unconfirmed 3/,
+    );
+    await expect(counts.last()).toContainText(
+      /Vegan[\s\S]*All listed 6[\s\S]*Vegetarian[\s\S]*All listed 9/,
+    );
+    await expect(page.locator(".guest-totals")).toContainText(/All listed\s*9/);
+    const detail = page.getByRole("button", { name: /View details Alpha/ });
+    await detail.focus();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog");
+    await expect(dialog).toHaveAccessibleName("Alpha");
+    await expect(dialog.locator("mark")).toHaveText("Match guest");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(detail).toBeFocused();
+    await expect(search).toHaveValue("mAtCh");
+    const preview = page.getByRole("button", { name: "Export preview" });
+    await preview.click();
+    await expect(dialog.getByRole("searchbox")).toHaveValue("mAtCh");
+    await expect(
+      dialog.getByRole("combobox", { name: "Confirmation" }),
+    ).toHaveValue("true");
+    await dialog
+      .getByRole("combobox", { name: "File format" })
+      .selectOption("xlsx");
+    await dialog.getByRole("checkbox", { name: /capacity/ }).check();
+    const pending = page.waitForRequest((r) =>
+      r.url().endsWith("/export-preview"),
+    );
+    const check = dialog.getByRole("button", { name: "Check selection" });
+    await check.click();
+    expect((await pending).postDataJSON()).toEqual({
+      format: "xlsx",
+      includeCapacity: true,
+      catalogVersion: 0,
+      filters: { ...filters, search: "mAtCh" },
+    });
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 2");
+    expect(
+      await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth),
+    ).toBe(true);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await dialog
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expect(dialog.getByRole("status")).toHaveCount(0);
+    await check.click();
+    await expect(dialog.getByRole("status")).toHaveText("Matching groups · 3");
+    await dialog.getByRole("button", { name: "Close" }).click();
+    await expect(preview).toBeFocused();
+    await expect(search).toHaveValue("mAtCh");
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await preview.click();
+    await expect(
+      dialog.getByRole("combobox", { name: "File format" }),
+    ).toHaveValue("pdf");
+    await expect(
+      dialog.getByRole("checkbox", { name: /capacity/ }),
+    ).not.toBeChecked();
+    const changed = await partner.request.post(api + "/labels", {
+      headers,
+      data: {
+        expectedVersion: 0,
+        change: { action: "hide", id: "vegan", hidden: true },
+      },
+    });
+    expect(changed.ok()).toBe(true);
+    await check.click();
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByText(/Access or labels changed/)).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await search.fill("missing");
+    await expect(
+      page.getByText("No groups match these filters."),
+    ).toBeVisible();
+    await page
+      .getByRole("button", { name: "Clear filters", exact: true })
+      .click();
+    await expect(search).toBeFocused();
+    await expect(page.getByRole("article")).toHaveCount(3);
+    expect(page.url()).not.toMatch(/match|vegan|dinner|missing/i);
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    ).toBe(true);
+  });
+});
