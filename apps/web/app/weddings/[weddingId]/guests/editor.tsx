@@ -101,6 +101,7 @@ export function GuestEditor({
   const lock = useRef(false);
   const saveCycle = useRef<SaveCycle | null>(null);
   const directoryStale = useRef(false);
+  const exit = useRef(onClose);
   const saveRef = useRef<(navigate: boolean) => Promise<GuardSaveResult>>(
     async () => false,
   );
@@ -111,7 +112,8 @@ export function GuestEditor({
         save: () => saveRef.current(true),
         // Back can stay on this page. A conflict or a lost response means
         // the displayed totals may be stale even when the draft is discarded.
-        discard: () => onClose(directoryStale.current ? "refresh" : "cancel"),
+        discard: () =>
+          exit.current(directoryStale.current ? "refresh" : "cancel"),
         labels: {
           title: m.unsavedTitle,
           description: l.unsaved,
@@ -121,7 +123,7 @@ export function GuestEditor({
           saveFailed: l.saveError,
         },
       }),
-    [guard, l, m, onClose],
+    [guard, l, m],
   );
   useEffect(() => {
     if (failure !== "offline") return;
@@ -375,6 +377,7 @@ export function GuestEditor({
     }
   }
   useEffect(() => {
+    exit.current = onClose;
     saveRef.current = save;
   });
   const message = (field: Field) =>

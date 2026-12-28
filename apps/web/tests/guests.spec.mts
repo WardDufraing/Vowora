@@ -301,6 +301,43 @@ test("guest totals, confirmation, conflict recovery and current access from the 
         expect(
           (await helper.request.patch(url, { headers, data: patch })).status(),
         ).toBe(403);
+        await test.step("Recheck a bare directory and verify export access before opening a preview", async () => {
+          const preview = viewer.getByRole("button", {
+            name: "Export preview",
+          });
+          const categories = viewer.getByText(
+            "Totals by event and dietary requirement",
+          );
+          await setView(true, true);
+          await viewer.reload();
+          await expect(preview).toBeEnabled();
+          await expect(categories).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await setView(false);
+          expect((await helper.request.get(api)).status()).toBe(403);
+          await viewer.evaluate(() => window.dispatchEvent(new Event("focus")));
+          await expect(
+            viewer.getByText("These guests are unavailable."),
+          ).toBeVisible();
+          await expect(categories).toHaveCount(0);
+          await expect(
+            viewer.locator(".guest-totals, .guest-categories"),
+          ).toHaveCount(0);
+          await expect(preview).toHaveCount(0);
+          expect(await viewer.content()).not.toContain(name);
+
+          await setView(true, true);
+          await viewer.reload();
+          await expect(preview).toBeEnabled();
+          await setView(true);
+          await preview.click();
+          await expect(
+            viewer.getByText(/Access or labels changed/),
+          ).toBeVisible();
+          await expect(viewer.getByRole("dialog")).toHaveCount(0);
+          await expect(preview).toHaveCount(0);
+          await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
+        });
         await test.step("Recheck open details and export preparation as permission changes", async () => {
           const preview = viewer.getByRole("button", {
             name: "Export preview",
@@ -332,8 +369,10 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           await setView(true, true);
           await viewer.reload();
           await preview.click();
+          const check = viewer.getByRole("button", { name: "Check selection" });
+          await expect(check).toBeVisible();
           await setView(true);
-          await viewer.getByRole("button", { name: "Check selection" }).click();
+          await check.click();
           await expect(viewer.getByRole("dialog")).toHaveCount(0);
           await expect(viewer.getByRole("rowheader", { name })).toBeVisible();
           await expect(preview).toHaveCount(0);
@@ -605,6 +644,44 @@ async function draftConfirmation({ page, partner, path, api }: Directory) {
   await confirmed.check();
   return { url, saved, confirmed };
 }
+
+test("returning offline preserves a dirty editor and Back guard until the session is denied", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (directory) => {
+    const { page, partner, api } = directory;
+    await draftConfirmation(directory);
+    const field = page.getByRole("textbox", { name: "Group name" });
+    await field.fill("Private draft");
+    const focus = () =>
+      page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.context().setOffline(true);
+    await focus();
+    await expect(field).toHaveValue("Private draft");
+    const read = page.waitForResponse(
+      (response) =>
+        response.url() === base + api && response.request().method() === "GET",
+    );
+    await page.context().setOffline(false);
+    expect((await read).status()).toBe(200);
+    await expect(field).toHaveValue("Private draft");
+    await page.goBack();
+    await expect(
+      page.getByRole("dialog", { name: "Unsaved changes" }),
+    ).toBeVisible();
+
+    // Even another authorized member cannot inherit this tab's drafts.
+    await page.context().addCookies(await partner.cookies(base));
+    await focus();
+    await expect(page.getByText("These guests are unavailable.")).toBeVisible();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect
+      .poll(() => page.evaluate(() => !!history.state?.voworaUnsavedGuard))
+      .toBe(false);
+    expect(await page.content()).not.toContain("Private draft");
+    expect(await page.content()).not.toContain(initial.name);
+  });
+});
 
 async function interruptConfirmation(directory: Directory) {
   const { url, saved, confirmed } = await draftConfirmation(directory);

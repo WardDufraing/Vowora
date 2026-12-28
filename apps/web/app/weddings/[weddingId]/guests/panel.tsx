@@ -1,7 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useEffectEvent, useRef } from "react";
 import {
-  guestCollectionResponseSchema,
   guestGroupResponseSchema,
   guestExportPreviewResponseSchema,
   type GuestGroup,
@@ -31,40 +30,7 @@ export function GuestPanel(
     restoreFocus: () => void;
   },
 ) {
-  const { target, locale, close, restoreFocus, api, tag, catalog } = props;
-  // A member can switch away and return after a permission change.
-  useEffect(() => {
-    const controller = new AbortController();
-    async function revalidate() {
-      const response = await fetch(api + "?limit=1", {
-        cache: "no-store",
-        headers: { "x-vowora-guest-session": tag },
-        signal: controller.signal,
-      });
-      if (controller.signal.aborted) return;
-      if ([401, 403].includes(response.status)) return close("denied");
-      if (!response.ok) throw new Error();
-      const { data } = guestCollectionResponseSchema.parse(
-        await response.json(),
-      );
-      if (
-        !controller.signal.aborted &&
-        (catalog.version !== data.catalog.version ||
-          (target === "export" && !data.exportable))
-      )
-        close("changed");
-    }
-    function checkAccess() {
-      void revalidate().catch(() => {
-        if (!controller.signal.aborted) close("refresh");
-      });
-    }
-    window.addEventListener("focus", checkAccess);
-    return () => {
-      controller.abort();
-      window.removeEventListener("focus", checkAccess);
-    };
-  }, [api, tag, close, target, catalog.version]);
+  const { target, locale, close, restoreFocus } = props;
   return (
     <Dialog.Root
       open
@@ -110,6 +76,7 @@ function GuestDetail({
   >();
   const [failed, setFailed] = useState(false);
   const [attempt, setAttempt] = useState(0);
+  const deny = useEffectEvent(() => close("denied"));
   useEffect(() => {
     const controller = new AbortController();
     async function read() {
@@ -119,7 +86,7 @@ function GuestDetail({
         signal: controller.signal,
       });
       if (controller.signal.aborted) return;
-      if ([401, 403].includes(response.status)) return close("denied");
+      if ([401, 403].includes(response.status)) return deny();
       if (!response.ok) throw new Error();
       const { data } = guestGroupResponseSchema.parse(await response.json());
       if (data.id !== id || !data.catalog) throw new Error();
@@ -130,7 +97,7 @@ function GuestDetail({
       if (!controller.signal.aborted) setFailed(true);
     });
     return () => controller.abort();
-  }, [api, tag, id, attempt, close]);
+  }, [api, tag, id, attempt]);
   const number = new Intl.NumberFormat(locale);
   return (
     <>

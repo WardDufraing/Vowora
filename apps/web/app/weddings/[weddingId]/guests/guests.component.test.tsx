@@ -1,7 +1,13 @@
 import { directoryMessages } from "../../../../lib/guest-directory-messages";
 import { defaultGuestLabels } from "@vowora/contracts";
 import { labelMessages } from "../../../../lib/guest-label-messages";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { GuestEditor } from "./editor";
@@ -788,6 +794,113 @@ it("undo carries the opening order, returned version and session and respects re
   });
 });
 
+const directory = {
+  ...data,
+  exportable: true,
+  editable: true,
+  catalog: { ...data.catalog, labels: defaultGuestLabels() },
+  items: [group],
+  matchingGroups: 1,
+  dietary: [{ id: "vegan", confirmed: 3, unconfirmed: 0 }],
+};
+
+it("cancels a stale preview check on return and never exposes a denied directory", async () => {
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const button = await screen.findByText(directoryMessages.en.preview);
+  fireEvent.click(screen.getByText(directoryMessages.en.categories));
+  expect(document.querySelector(".guest-categories")).toHaveTextContent(
+    /Vegan.*Confirmed 3/,
+  );
+  fireEvent.click(button);
+  expect(document.querySelector(".guest-categories")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(2);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  await screen.findByText(guestMessages.en.denied);
+  expect(fetch.mock.calls[1][1].signal.aborted).toBe(true);
+  await act(async () => finish(Response.json({ data: directory, meta })));
+  expect(screen.queryByText(directoryMessages.en.categories)).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(document.body).not.toHaveTextContent(group.name);
+});
+
+it.each(["manager", "editor"])(
+  "keeps the %s draft on connection failure but closes it on revocation",
+  async (view) => {
+    const snapshot = () => Response.json({ data: directory, meta });
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(snapshot())
+      .mockRejectedValueOnce(new TypeError())
+      .mockResolvedValueOnce(snapshot())
+      .mockResolvedValueOnce(new Response(null, { status: 401 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+    await screen.findByText(labelMessages.en.manage);
+    if (view === "manager") {
+      fireEvent.click(screen.getByText(labelMessages.en.manage));
+      fireEvent.click(
+        screen.getByRole("button", { name: /Add label · General/ }),
+      );
+    } else {
+      fireEvent.click(
+        screen.getAllByRole("button", { name: /Edit group.*Synthetic/ })[0],
+      );
+    }
+    const field = screen.getByRole("textbox", {
+      name: view === "manager" ? /Label name/ : /Group name/,
+    });
+    fireEvent.change(field, { target: { value: "Private draft" } });
+    fireEvent(window, new Event("focus"));
+    await screen.findByText(guestMessages.en.failed);
+    expect(field).toHaveValue("Private draft");
+    fireEvent(window, new Event("online"));
+    await screen.findByText(directoryMessages.en.categories);
+    expect(field).toHaveValue("Private draft");
+    expect(field).toBeInTheDocument();
+    fireEvent(document, new Event("visibilitychange"));
+    await screen.findByText(guestMessages.en.denied);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+    expect(document.body).not.toHaveTextContent(group.name);
+  },
+);
+
+it("removes edit controls on downgrade while retaining the authorized list", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ data: directory, meta }))
+    .mockResolvedValueOnce(
+      Response.json({ data: { ...directory, editable: false }, meta }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  fireEvent.click(await screen.findByText(guestMessages.en.add));
+  fireEvent(window, new Event("focus"));
+  await screen.findByText(directoryMessages.en.changed);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(guestMessages.en.add)).toBeNull();
+  expect(screen.queryByText(labelMessages.en.manage)).toBeNull();
+  expect(
+    screen.getByRole("rowheader", { name: group.name }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(directoryMessages.en.preview)).toBeEnabled();
+});
+
 it.each(["en", "nl", "fr", "de"] as const)(
   "localizes the directory and keeps the preview limited to exportable readers in %s",
   async (locale) => {
@@ -802,6 +915,7 @@ it.each(["en", "nl", "fr", "de"] as const)(
     };
     const fetch = vi
       .fn()
+      .mockResolvedValueOnce(Response.json({ data: snapshot, meta }))
       .mockResolvedValueOnce(Response.json({ data: snapshot, meta }))
       .mockResolvedValueOnce(new Response(null, { status: 503 }))
       .mockResolvedValueOnce(
@@ -836,7 +950,11 @@ it.each(["en", "nl", "fr", "de"] as const)(
     expect(fetch.mock.calls[1][1].headers["x-vowora-guest-session"]).toBe(
       "session",
     );
-    expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+    expect(fetch.mock.calls[1][0]).toBe(`/api/v1/weddings/${weddingId}/guests`);
+    expect(fetch.mock.calls[2][1].headers["x-vowora-guest-session"]).toBe(
+      "session",
+    );
+    expect(JSON.parse(fetch.mock.calls[2][1].body)).toEqual({
       format: "pdf",
       includeCapacity: true,
       catalogVersion: 0,
