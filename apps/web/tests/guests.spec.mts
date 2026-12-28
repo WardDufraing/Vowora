@@ -11,7 +11,7 @@ import {
   parseTestMigrationConfig,
   withIsolatedTestSchema,
 } from "@vowora/database/testing";
-import { base, weddingBrowser } from "./support/wedding-browser.mjs";
+import { weddingBrowser } from "./support/wedding-browser.mjs";
 
 test("guest totals, confirmation, conflict recovery and current access from the workspace", async ({
   browser,
@@ -28,7 +28,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
     config,
     randomUUID(),
     async ({ client, schemaName }) => {
-      const { contexts, identities, weddingId, foreignWeddingId, close } =
+      const { base, contexts, identities, weddingId, foreignWeddingId, close } =
         await weddingBrowser(
           browser,
           config.connectionString,
@@ -395,6 +395,14 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           const prompt = direct.getByRole("dialog", {
             name: "Unsaved changes",
           });
+          const onGuardEntry = () =>
+            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
+          const guardedBack = async () => {
+            await expect.poll(onGuardEntry).toBe(true);
+            await direct.goBack();
+            await expect(prompt).toBeVisible();
+            expect(await onGuardEntry()).toBe(true);
+          };
           const fillGroup = async (label: string) => {
             await open.click();
             await direct
@@ -409,7 +417,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
           const childCount = direct.getByRole("textbox", { name: "Children" });
           await expect(childCount).toBeFocused();
           for (const action of ["Stay", "Escape"]) {
-            await direct.goBack();
+            await guardedBack();
             await expect(
               prompt.getByRole("button", { name: "Save", exact: true }),
             ).toBeFocused();
@@ -419,30 +427,34 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             await expect(prompt).toHaveCount(0);
             await expect(childCount).toBeFocused();
           }
+          const online = () => direct.evaluate(() => navigator.onLine);
           let writes = 0;
           await owner.setOffline(true);
           try {
+            await expect.poll(online).toBe(false);
             await direct.getByRole("button", { name: "Save group" }).click();
             await expect(direct.getByRole("alert")).toContainText("Offline");
             direct.on("request", (request) => {
               if (request.method() === "POST" && request.url() === base + api)
                 writes++;
             });
-            await direct.goBack();
+            await guardedBack();
             await prompt.getByRole("button", { name: "Discard" }).click();
             await expect(prompt).toHaveCount(0);
             await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect.poll(onGuardEntry).toBe(false);
           } finally {
             await owner.setOffline(false);
           }
-          await direct.waitForFunction(() => navigator.onLine);
+          await expect.poll(online).toBe(true);
+          await expect(open).toBeEnabled();
           const groups = async () =>
             (await (await partner.request.get(api)).json()).data.items;
           expect(await groups()).toEqual([expect.objectContaining({ name })]);
           expect(writes).toBe(0);
 
           await fillGroup("Saved group");
-          await direct.goBack();
+          await guardedBack();
           await prompt
             .getByRole("button", { name: "Save", exact: true })
             .click();
@@ -460,22 +472,20 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             expect.objectContaining({ name }),
           ]);
           expect(writes).toBe(1);
-          const onGuardEntry = () =>
-            direct.evaluate(() => Boolean(history.state?.voworaUnsavedGuard));
           await expect.poll(onGuardEntry).toBe(false);
           const editSaved = direct.getByRole("button", {
             name: /Edit group.*Saved group/,
           });
           await editSaved.click();
           await direct.getByRole("textbox", { name: "Adults" }).fill("3");
-          await expect.poll(onGuardEntry).toBe(true);
-          await direct.goBack();
+          await guardedBack();
           await prompt.getByRole("button", { name: "Stay" }).click();
           await expect(
             direct.getByRole("textbox", { name: "Adults" }),
           ).toBeFocused();
           await direct.getByRole("button", { name: "Save group" }).click();
           await expect(direct.getByRole("dialog")).toHaveCount(0);
+          await expect.poll(onGuardEntry).toBe(false);
           const [savedGroup] = await groups();
           expect(savedGroup).toMatchObject({
             name: "Saved group",
@@ -504,9 +514,10 @@ test("guest totals, confirmation, conflict recovery and current access from the 
             await expect(direct.getByRole("alert")).toContainText(
               "Adults 10 · Children 2 · Confirmed",
             );
-            await direct.goBack();
+            await guardedBack();
             await prompt.getByRole("button", { name: "Discard" }).click();
             await expect(direct.getByRole("dialog")).toHaveCount(0);
+            await expect.poll(onGuardEntry).toBe(false);
             await expect(
               direct.getByRole("row", { name: /Saved group/ }),
             ).toHaveAccessibleName(/Saved group 10 2 Confirmed/);
@@ -567,6 +578,7 @@ test("guest totals, confirmation, conflict recovery and current access from the 
 });
 
 type Directory = {
+  base: string;
   page: Page;
   partner: BrowserContext;
   path: string;
@@ -587,7 +599,7 @@ async function withDirectory(
     config,
     randomUUID(),
     async ({ client, schemaName }) => {
-      const { contexts, weddingId, close } = await weddingBrowser(
+      const { base, contexts, weddingId, close } = await weddingBrowser(
         browser,
         config.connectionString,
         client,
@@ -597,13 +609,36 @@ async function withDirectory(
         const [owner, partner] = contexts;
         const path = `/weddings/${weddingId}/guests`;
         const api = "/api/v1" + path;
-        await run({ page: await owner.newPage(), partner, path, api });
+        await run({ base, page: await owner.newPage(), partner, path, api });
       } finally {
         await close();
       }
     },
   );
 }
+
+test("a failed overlapping fixture leaves only the original wedding server available", async ({
+  browser,
+}) => {
+  await withDirectory(browser, async (first) => {
+    let secondBase = "";
+    await expect(
+      withDirectory(browser, async (second) => {
+        secondBase = second.base;
+        expect(second.base).not.toBe(first.base);
+        expect((await second.partner.request.get(second.api)).status()).toBe(
+          200,
+        );
+        expect((await second.partner.request.get(first.api)).status()).toBe(
+          403,
+        );
+        throw new Error("Interrupted scenario");
+      }),
+    ).rejects.toThrow("Interrupted scenario");
+    await expect(fetch(secondBase)).rejects.toThrow();
+    expect((await first.partner.request.get(first.api)).status()).toBe(200);
+  });
+});
 
 const initial = {
   name: "Synthetic household",
@@ -628,7 +663,13 @@ async function loseResponse(page: Page, url: string, method: "PATCH" | "POST") {
   await expect(page.getByRole("alert")).toContainText("Offline");
 }
 
-async function draftConfirmation({ page, partner, path, api }: Directory) {
+async function draftConfirmation({
+  base,
+  page,
+  partner,
+  path,
+  api,
+}: Directory) {
   const created = await partner.request.post(api, {
     headers: { origin: base },
     data: { ...initial, requestId: randomUUID() },
@@ -649,7 +690,7 @@ test("returning offline preserves a dirty editor and Back guard until the sessio
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner, api } = directory;
+    const { base, page, partner, api } = directory;
     await draftConfirmation(directory);
     const field = page.getByRole("textbox", { name: "Group name" });
     await field.fill("Private draft");
@@ -733,7 +774,7 @@ test("reconnecting after a lost response protects a partner's reversal", async (
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { url, saved, confirmed } = await interruptConfirmation(directory);
     const reversal = await partner.request.patch(url, {
       headers: { origin: base },
@@ -760,7 +801,7 @@ test("a lost automatic retry keeps confirmation pending across a matching read",
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { url, saved, confirmed } = await draftConfirmation(directory);
     const adults = page.getByRole("textbox", { name: "Adults" });
     const children = page.getByRole("textbox", { name: "Children" });
@@ -833,7 +874,7 @@ for (const method of ["PATCH", "POST"] as const) {
       " response refreshes totals without replaying the write",
     async ({ browser }) => {
       await withDirectory(browser, async (directory) => {
-        const { page, path, api, partner } = directory;
+        const { base, page, path, api, partner } = directory;
         let writes = 0;
         page.on("request", (request) => {
           if (
@@ -890,7 +931,7 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
   browser,
 }) => {
   test.setTimeout(90_000);
-  await withDirectory(browser, async ({ page, api, path, partner }) => {
+  await withDirectory(browser, async ({ base, page, api, path, partner }) => {
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
     const manage = () => button("Manage labels").click();
@@ -1001,7 +1042,7 @@ test("mobile event parts, individual labels, hidden filters and guided removal",
   });
 });
 
-function partnerLabels({ api, partner }: Directory) {
+function partnerLabels({ base, api, partner }: Directory) {
   const read = async () => (await (await partner.request.get(api)).json()).data;
   const change = async (expectedVersion: number, change: object) => {
     const result = await partner.request.post(api + "/labels", {
@@ -1017,7 +1058,7 @@ test("a concurrent new allergy and person survive an attendance save", async ({
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner } = directory;
+    const { base, page, partner } = directory;
     const { read, change } = partnerLabels(directory);
     const { url, saved, confirmed } = await draftConfirmation(directory);
     await confirmed.uncheck();
@@ -1245,7 +1286,7 @@ test("every removal preview matches the saved group, quantities and people", asy
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, partner, api, path } = directory;
+    const { base, page, partner, api, path } = directory;
     const { read, change } = partnerLabels(directory);
     await change(0, { action: "create", type: "attendance", name: "Brunch" });
     await change(1, { action: "create", type: "dietary", name: "Nut allergy" });
@@ -1314,7 +1355,7 @@ test("grant and revoke require current event part review and explicit confirmati
   browser,
 }) => {
   await withDirectory(browser, async (directory) => {
-    const { page, path, partner, api } = directory;
+    const { base, page, path, partner, api } = directory;
     const { read, change } = partnerLabels(directory);
     const button = (name: string) =>
       page.getByRole("button", { name, exact: true });
@@ -1441,7 +1482,7 @@ for (const [leave, decision] of [
     browser,
   }) => {
     await withDirectory(browser, async (directory) => {
-      const { page, path } = directory;
+      const { base, page, path } = directory;
       const { read, change } = partnerLabels(directory);
       const button = (name: string) =>
         page.getByRole("button", { name, exact: true });
@@ -1521,7 +1562,7 @@ for (const [leave, decision] of [
 test("mobile rechecks refresh details, invalidate export counts and preserve directory context", async ({
   browser,
 }) => {
-  await withDirectory(browser, async ({ page, partner, path, api }) => {
+  await withDirectory(browser, async ({ base, page, partner, path, api }) => {
     const headers = { origin: base };
     const created = await partner.request.post(api, {
       headers,
@@ -1621,7 +1662,7 @@ test("mobile name search, combined filters, private cursors, detail focus and pe
   browser,
 }) => {
   test.setTimeout(60_000);
-  await withDirectory(browser, async ({ page, partner, path, api }) => {
+  await withDirectory(browser, async ({ base, page, partner, path, api }) => {
     const headers = { origin: base };
     const details = {
       labels: ["dinner", "ceremony"],

@@ -482,20 +482,25 @@ export function AppShell({
   }, [dirty]);
 
   useEffect(() => {
-    const onPopState = () => {
+    const onPopState = (event: PopStateEvent) => {
       if (bypassHistoryRef.current) {
         bypassHistoryRef.current = false;
         return;
       }
       if (!dirty || !historyGuardRef.current) return;
-      window.history.forward();
-      // The return traversal also fires popstate. Keep the field that opened
-      // the prompt, even if its Save button now has focus.
+      if (!event.state?.voworaUnsavedGuard) {
+        if (!formSaving.current && !pendingNavigation) {
+          returnFocusRef.current =
+            document.activeElement instanceof HTMLElement
+              ? document.activeElement
+              : null;
+        }
+        // forward() is asynchronous. Save and Discard navigate relative to
+        // the guard, so wait for its popstate before offering a decision.
+        window.history.forward();
+        return;
+      }
       if (formSaving.current || pendingNavigation) return;
-      returnFocusRef.current =
-        document.activeElement instanceof HTMLElement
-          ? document.activeElement
-          : null;
       setNavigationSaveFailed(false);
       setPendingNavigation({ kind: "back" });
     };

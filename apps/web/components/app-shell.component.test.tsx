@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom/vitest";
 
-import { render, screen, within } from "@testing-library/react";
+import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -314,13 +314,22 @@ describe("responsive application shell", () => {
       </AppShell>,
     );
     await user.type(screen.getByLabelText("Wedding name"), " changed");
-    window.dispatchEvent(new PopStateEvent("popstate"));
-    expect(forward).toHaveBeenCalled();
+    act(() => {
+      window.dispatchEvent(new PopStateEvent("popstate"));
+    });
+    expect(forward).toHaveBeenCalledOnce();
+    // The browser has accepted forward() but has not restored the guard.
+    // A decision now would navigate from the wrong entry.
+    expect(screen.queryByRole("dialog")).toBeNull();
+    window.dispatchEvent(
+      new PopStateEvent("popstate", { state: window.history.state }),
+    );
     const dialog = await screen.findByRole("dialog", {
       name: "Unsaved changes",
     });
     await user.click(within(dialog).getByRole("button", { name: "Discard" }));
     expect(go).toHaveBeenCalledWith(-2);
+    expect(forward).toHaveBeenCalledOnce();
     unmount();
     back.mockRestore();
     forward.mockRestore();

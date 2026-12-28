@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { base, weddingBrowser } from "./support/wedding-browser.mjs";
+import { weddingBrowser } from "./support/wedding-browser.mjs";
 import AxeBuilder from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { createUuidV7, user, weddingMemberships } from "@vowora/database";
@@ -33,7 +33,7 @@ test("workspace contact screens enforce current record access on navigation, sea
     config,
     randomUUID(),
     async ({ client, schemaName }) => {
-      const { db, identities, contexts, weddingId, close } =
+      const { base, db, identities, contexts, weddingId, close } =
         await weddingBrowser(
           browser,
           config.connectionString,
