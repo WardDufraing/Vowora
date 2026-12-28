@@ -1,5 +1,11 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState, useEffect, useEffectEvent, useRef } from "react";
+import {
+  useState,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import {
   guestGroupResponseSchema,
   guestExportPreviewResponseSchema,
@@ -33,14 +39,6 @@ export function GuestPanel(
   },
 ) {
   const { target, locale, close, restoreFocus, revision, checking } = props;
-  // Only the member's choices survive a recheck. The keyed panel body owns
-  // its read and result, so even a late response cannot restore old data.
-  const [options, setOptions] = useState<GuestExport>({
-    filters: props.filters,
-    catalogVersion: props.catalog.version,
-    format: "pdf",
-    includeCapacity: false,
-  });
   return (
     <Dialog.Root
       open
@@ -58,24 +56,15 @@ export function GuestPanel(
             restoreFocus();
           }}
         >
-          {checking ? (
+          {target === "export" ? (
+            <ExportPreview {...props} />
+          ) : checking ? (
             <>
-              <Dialog.Title>
-                {target === "export"
-                  ? directoryMessages[locale].preview
-                  : directoryMessages[locale].view}
-              </Dialog.Title>
+              <Dialog.Title>{directoryMessages[locale].view}</Dialog.Title>
               <Dialog.Description role="status">
                 {guestMessages[locale].loading}
               </Dialog.Description>
             </>
-          ) : target === "export" ? (
-            <ExportPreview
-              key={revision}
-              {...props}
-              options={options}
-              setOptions={setOptions}
-            />
           ) : (
             <GuestDetail key={revision} {...props} id={target} />
           )}
@@ -174,20 +163,34 @@ function ExportPreview({
   api,
   tag,
   locale,
-  options,
-  setOptions,
+  filters,
+  checking,
+  revision,
   close,
-}: PanelProps & {
-  options: GuestExport;
-  setOptions: (options: GuestExport) => void;
-}) {
+}: PanelProps & { checking: boolean; revision: number }) {
   const d = directoryMessages[locale];
-  const [result, setResult] = useState<number | "loading" | "failed">();
+  const [options, setOptions] = useState<GuestExport>({
+    filters,
+    catalogVersion: catalog.version,
+    format: "pdf",
+    includeCapacity: false,
+  });
+  // Keep the search field and disclosure mounted, but bind every result
+  // and in-flight request to the directory revision that authorized it.
+  type Result = number | "loading" | "failed";
+  const [selection, setSelection] = useState<{
+    revision: number;
+    value: Result;
+  }>();
+  const result = selection?.revision === revision ? selection.value : undefined;
   const request = useRef<AbortController | null>(null);
-  useEffect(() => () => request.current?.abort(), []);
+  useLayoutEffect(() => () => request.current?.abort(), [revision]);
+  function setResult(value: Result) {
+    setSelection({ revision, value });
+  }
   function change(patch: Partial<GuestExport>) {
     setOptions({ ...options, ...patch });
-    setResult(undefined);
+    setSelection(undefined);
   }
   async function check() {
     const controller = new AbortController();
@@ -227,7 +230,8 @@ function ExportPreview({
         <label className="field">
           <span className="sr-only">{d.format}</span>
           <select
-            value={options.format}
+            disabled={checking}
+            value={checking ? "pdf" : options.format}
             onChange={(e) =>
               change({ format: e.target.value === "xlsx" ? "xlsx" : "pdf" })
             }
@@ -239,22 +243,28 @@ function ExportPreview({
         <label className="guest-confirm">
           <input
             type="checkbox"
-            checked={options.includeCapacity}
+            disabled={checking}
+            checked={!checking && options.includeCapacity}
             onChange={(e) => change({ includeCapacity: e.target.checked })}
           />
           {d.capacity}
         </label>
         <DirectoryFilters
+          checking={checking}
           catalog={catalog}
           locale={locale}
           filters={options.filters}
           change={(filters) => change({ filters })}
         />
-        <button className="button button--primary" onClick={check}>
+        <button
+          className="button button--primary"
+          disabled={checking}
+          onClick={check}
+        >
           {d.check}
         </button>
       </fieldset>
-      {result === "loading" && (
+      {(checking || result === "loading") && (
         <p role="status">{guestMessages[locale].loading}</p>
       )}
       {result === "failed" && <p role="alert">{d.error}</p>}

@@ -837,6 +837,50 @@ it("cancels a stale preview check on return and never exposes a denied directory
   expect(document.body).not.toHaveTextContent(group.name);
 });
 
+it("withholds the export draft and count until a fresh directory response", async () => {
+  const snapshot = () => Response.json({ data: directory, meta });
+  let finish!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(snapshot())
+    .mockResolvedValueOnce(Response.json({ data: { matchingGroups: 1 }, meta }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          finish = resolve;
+        }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<Guests weddingId={weddingId} tag="session" locale="en" />);
+  const d = directoryMessages.en;
+  fireEvent.click(await screen.findByText(d.preview));
+  const check = await screen.findByRole("button", { name: d.check });
+  const search = screen.getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "Private search" } });
+  fireEvent.click(screen.getByRole("checkbox", { name: d.capacity }));
+  fireEvent.click(check);
+  await waitFor(() =>
+    expect(screen.getByRole("status")).toHaveTextContent(d.results + " · 1"),
+  );
+  fireEvent(window, new Event("focus"));
+  expect(search).toHaveValue("");
+  expect(search).toHaveAttribute("readonly");
+  expect(check).toBeDisabled();
+  expect(screen.getByRole("checkbox", { name: d.capacity })).not.toBeChecked();
+  expect(screen.getByRole("dialog")).toHaveTextContent(
+    guestMessages.en.loading,
+  );
+  expect(document.body).not.toHaveTextContent(
+    /Vegan|Synthetic|Matching groups/,
+  );
+  await act(async () => finish(snapshot()));
+  expect(check).toBeEnabled();
+  expect(search).toHaveValue("Private search");
+  expect(screen.getByRole("checkbox", { name: d.capacity })).toBeChecked();
+  expect(screen.queryByRole("status")).toBeNull();
+});
+
 it("aborts an in-flight export check on revalidation and ignores a late count", async () => {
   const snapshot = () => Response.json({ data: directory, meta });
   let finish!: (response: Response) => void;

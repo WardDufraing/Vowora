@@ -1592,6 +1592,15 @@ test("mobile rechecks refresh details, invalidate export counts and preserve dir
     const format = dialog.getByRole("combobox", { name: "File format" });
     await status.selectOption("false");
     await format.selectOption("xlsx");
+    const previewSearch = dialog.getByRole("searchbox");
+    await dialog.getByText("Filter by label").click();
+    await previewSearch.fill("household");
+    await focus();
+    await expect(previewSearch).toHaveValue("household");
+    await expect(previewSearch).toBeFocused();
+    await expect(dialog.locator(".guest-filter[open]")).toBeVisible();
+    await page.keyboard.press("Tab");
+    await expect(status).toBeFocused();
     const check = dialog.getByRole("button", { name: "Check selection" });
     await check.click();
     await expect(dialog.getByRole("status")).toHaveText("Matching groups · 1");
@@ -1601,7 +1610,8 @@ test("mobile rechecks refresh details, invalidate export counts and preserve dir
     await expect(dialog.getByRole("status")).toHaveCount(0);
     await expect(status).toHaveValue("false");
     await expect(format).toHaveValue("xlsx");
-    await expect(dialog.getByRole("searchbox")).toHaveValue("Synthetic");
+    await expect(previewSearch).toHaveValue("household");
+    await expect(dialog.locator(".guest-filter[open]")).toBeVisible();
     await check.click();
     await expect(dialog.getByRole("status")).toHaveText("Matching groups · 0");
   });
