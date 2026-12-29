@@ -53,6 +53,33 @@ describe("Decision contract", () => {
         createDecisionSchema.safeParse({ ...input, ...patch }).success,
       ).toBe(false);
   });
+  it("accepts v1 shares and requires both access levels for confirmations", () => {
+    const change = {
+      actorId: "019a2f36-0eb9-7000-8000-000000000001",
+      expectedVersion: 0,
+      shared: true,
+    };
+    expect(decisionShareCommandSchema.safeParse(change).success).toBe(true);
+    expect(
+      decisionShareCommandSchema.safeParse({
+        ...change,
+        expectedResult: "view",
+      }).success,
+    ).toBe(false);
+    expect(
+      decisionShareCommandSchema.safeParse({
+        ...change,
+        expectedAccess: "none",
+      }).success,
+    ).toBe(false);
+    expect(
+      decisionShareCommandSchema.safeParse({
+        ...change,
+        expectedAccess: "none",
+        expectedResult: "view",
+      }).success,
+    ).toBe(true);
+  });
   it("requires versions, exact commands and unfiltered list queries", () => {
     for (const patch of [
       { expectedVersion: 0, title: "ok" },
@@ -79,6 +106,8 @@ describe("Decision contract", () => {
         expectedVersion: 0,
         shared: true,
         role: "partner",
+        expectedAccess: "none",
+        expectedResult: "edit",
       }).success,
     ).toBe(false);
     for (const query of [

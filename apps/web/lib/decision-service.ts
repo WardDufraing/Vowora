@@ -1,5 +1,8 @@
 import { z } from "zod";
 import {
+  decisionDetailResponseSchema,
+  decisionBoardResponseSchema,
+  decisionAttentionResponseSchema,
   decisionShareCommandSchema,
   decisionSharesResponseSchema,
   decisionCreatedResponseSchema,
@@ -13,6 +16,7 @@ import {
   decisionCatalogResponseSchema,
 } from "@vowora/contracts";
 import {
+  decisionAttention,
   decisionShares,
   DecisionAuthorizationState,
   DecisionError,
@@ -27,6 +31,7 @@ import {
   ServerAuthorizationError,
   authorizeWeddingServerOperation,
 } from "@vowora/domain";
+import { weddingSessionTag } from "./wedding-session-tag";
 import { getRuntimeDatabase } from "./database";
 import { getAuth, isSafeStateChangingRequest, csrfFailure } from "./auth";
 import { correlationIdFor, jsonResponse, problemResponse } from "./api";
@@ -38,6 +43,9 @@ export async function decisionRequest(
   params: { weddingId: string; decisionId?: string },
   operation:
     | "list"
+    | "board"
+    | "attention"
+    | "detail"
     | "create"
     | "update"
     | "cancel"
@@ -74,11 +82,25 @@ export async function decisionRequest(
     const actorId = session.user.id;
     const id = z.uuidv7().toLowerCase();
     const weddingId = id.parse(params.weddingId);
+    const tag = request.headers.get("x-vowora-decision-session");
+    if (
+      tag !== null &&
+      tag !== weddingSessionTag(session.session.id, weddingId)
+    )
+      return problem(
+        403,
+        "ACCESS_DENIED",
+        "The requested decisions are unavailable.",
+      );
     const db = getRuntimeDatabase().database;
     const search = new URL(request.url).searchParams;
     if (
       search.size !== new Set(search.keys()).size ||
-      (search.size && operation !== "list" && operation !== "history")
+      (search.size &&
+        operation !== "list" &&
+        operation !== "board" &&
+        operation !== "history" &&
+        operation !== "detail")
     )
       return invalid();
     const page = (historyId?: string) => {
@@ -99,18 +121,28 @@ export async function decisionRequest(
         },
       };
     };
-    if (operation === "list") {
+    if (operation === "attention") {
+      const data = await decisionAttention(db, { actorId, weddingId });
+      return jsonResponse(
+        decisionAttentionResponseSchema.parse({ data, meta }),
+        correlationId,
+      );
+    }
+    if (operation === "list" || operation === "board") {
       const { cursor, input } = page();
-      const { next, ...result } = await listDecisions(db, {
+      const { next, canLinkGuests, ...result } = await listDecisions(db, {
         actorId,
         weddingId,
         ...input,
       });
+      const data = { ...result, nextCursor: next ? cursor.encode(next) : null };
       return jsonResponse(
-        decisionPageResponseSchema.parse({
-          data: { ...result, nextCursor: next ? cursor.encode(next) : null },
-          meta,
-        }),
+        operation === "board"
+          ? decisionBoardResponseSchema.parse({
+              data: { ...data, canLinkGuests },
+              meta,
+            })
+          : decisionPageResponseSchema.parse({ data, meta }),
         correlationId,
       );
     }
@@ -126,6 +158,7 @@ export async function decisionRequest(
             recordId: decisionId,
             action:
               operation === "read" ||
+              operation === "detail" ||
               operation === "shares" ||
               operation === "history"
                 ? "view"
@@ -142,17 +175,30 @@ export async function decisionRequest(
           },
       new DecisionAuthorizationState(db, weddingId),
     );
-    if (operation === "history") {
+    if (operation === "history" || operation === "detail") {
       const { cursor, input } = page(decisionId);
-      const { next, ...result } = await readDecisionHistory(
+      const { next, detail, ...result } = await readDecisionHistory(
         db,
         capability,
         decisionId!,
-        input,
+        { ...input, includeDetail: operation === "detail" },
       );
+      const history = {
+        ...result,
+        nextCursor: next ? cursor.encode(next) : null,
+      };
+      if (operation === "detail") {
+        return jsonResponse(
+          decisionDetailResponseSchema.parse({
+            data: { ...detail, history },
+            meta,
+          }),
+          correlationId,
+        );
+      }
       return jsonResponse(
         decisionHistoryResponseSchema.parse({
-          data: { ...result, nextCursor: next ? cursor.encode(next) : null },
+          data: history,
           meta,
         }),
         correlationId,
@@ -160,7 +206,7 @@ export async function decisionRequest(
     }
     const body = () => request.json().catch(() => undefined);
     if (operation === "shares" || operation === "share") {
-      const data = await decisionShares(
+      const { members } = await decisionShares(
         db,
         capability,
         decisionId!,
@@ -169,7 +215,21 @@ export async function decisionRequest(
           : undefined,
       );
       return jsonResponse(
-        decisionSharesResponseSchema.parse({ data, meta }),
+        decisionSharesResponseSchema.parse({
+          data: {
+            // Only /detail includes the prospective access used for confirmation.
+            members: members.map(
+              ({ actorId, name, version, shared, access }) => ({
+                actorId,
+                name,
+                version,
+                shared,
+                access,
+              }),
+            ),
+          },
+          meta,
+        }),
         correlationId,
       );
     }

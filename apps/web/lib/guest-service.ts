@@ -1,4 +1,4 @@
-import { createHash } from "node:crypto";
+import { weddingSessionTag } from "./wedding-session-tag";
 import { z } from "zod";
 import {
   guestLabelCommandSchema,
@@ -31,14 +31,6 @@ import { getAuth, isSafeStateChangingRequest, csrfFailure } from "./auth";
 import { correlationIdFor, jsonResponse, problemResponse } from "./api";
 import { readAuthEnvironment } from "./env";
 import { guestCursors, PlanningCursorError } from "./planning-cursor";
-
-// A stale browser tab must never retry its draft as a different signed-in user.
-// This tag is only a consistency check. Every request authorizes independently.
-export function guestSessionTag(sessionId: string, weddingId: string) {
-  return createHash("sha256")
-    .update(JSON.stringify([sessionId, weddingId]))
-    .digest("base64url");
-}
 
 export async function guestRequest(
   request: Request,
@@ -86,7 +78,10 @@ export async function guestRequest(
     const id = z.uuidv7().toLowerCase();
     const weddingId = id.parse(params.weddingId);
     const tag = request.headers.get("x-vowora-guest-session");
-    if (tag !== null && tag !== guestSessionTag(session.session.id, weddingId))
+    if (
+      tag !== null &&
+      tag !== weddingSessionTag(session.session.id, weddingId)
+    )
       return denied();
     const db = getRuntimeDatabase().database;
     const search = new URL(request.url).searchParams;

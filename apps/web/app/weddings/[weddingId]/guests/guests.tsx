@@ -9,6 +9,7 @@ import {
 } from "@vowora/contracts";
 import { UsersRound } from "lucide-react";
 import type { AppLocale } from "../../../../i18n/messages";
+import { workspaceMessages } from "../../../../lib/workspace-messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { directoryMessages } from "../../../../lib/guest-directory-messages";
@@ -26,6 +27,7 @@ import { Manager } from "./manager";
 import { GuestEditor } from "./editor";
 
 type GuestsProps = {
+  initialGroup?: string | undefined;
   tag: string;
   weddingId: string;
   locale: AppLocale;
@@ -36,6 +38,28 @@ export function Guests(props: GuestsProps) {
   // and any late save callbacks. Only a fresh visit can mount another one.
   const [denied, deny] = useState<"access" | "undo">();
   if (!denied) return <GuestDirectory {...props} deny={deny} />;
+  if (props.initialGroup && denied === "access") {
+    const labels = workspaceMessages(props.locale);
+    return (
+      <section lang={props.locale}>
+        <div role="alert">
+          <h1 id="guest-denied" tabIndex={-1}>
+            {labels.itemUnavailable}
+          </h1>
+        </div>
+        <a
+          href={
+            "/weddings/" +
+            props.weddingId +
+            "/dashboard" +
+            (props.locale === "en" ? "" : "?locale=" + props.locale)
+          }
+        >
+          {labels.itemUnavailableAction}
+        </a>
+      </section>
+    );
+  }
   const l = guestMessages[props.locale];
   return (
     <section className="guest-directory" lang={props.locale}>
@@ -51,6 +75,7 @@ export function Guests(props: GuestsProps) {
 }
 
 function GuestDirectory({
+  initialGroup,
   tag,
   weddingId,
   locale,
@@ -61,7 +86,7 @@ function GuestDirectory({
   const [managing, setManaging] = useState<GuestCatalog>();
   const d = directoryMessages[locale];
   const [filter, setFilter] = useState(emptyFilter);
-  const [panel, setPanel] = useState<string>();
+  const [panel, setPanel] = useState<string | undefined>(initialGroup);
   const [panelRevision, setPanelRevision] = useState(0);
   const [changed, setChanged] = useState(false);
   const filtered = active(filter);
@@ -98,7 +123,7 @@ function GuestDirectory({
     // while the tab is regaining focus.
     const preview = panel === "preparing" || panel === "export";
     if (
-      (panel && results?.catalog.version !== data.catalog.version) ||
+      (panel && results && results.catalog.version !== data.catalog.version) ||
       (preview && !data.exportable) ||
       ((editing || managing) && !data.editable) ||
       (managing?.canManageParts && !data.catalog.canManageParts) ||
@@ -156,7 +181,9 @@ function GuestDirectory({
       // drafts and their navigation guards mounted until access is known.
       setStatus("failed");
       setResults(undefined);
-      setPanel(undefined);
+      // Retain only the pending deep link. Never reopen a dismissed panel
+      // or resume an export from an earlier directory snapshot.
+      setPanel((current) => (current === initialGroup ? current : undefined));
     }
     function refresh() {
       clearTimeout(timer);
@@ -198,7 +225,7 @@ function GuestDirectory({
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [api, tag, cursors, filter, filtered, deny, rememberFocus]);
+  }, [api, tag, cursors, filter, filtered, deny, rememberFocus, initialGroup]);
   // Only restore the order immediately preceding this successful write.
   // Never substitute a newer version obtained by a directory refresh.
   async function undoReorder() {

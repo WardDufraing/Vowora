@@ -191,6 +191,7 @@ export {
   createDecision,
   updateDecision,
   listDecisions,
+  decisionAttention,
   readDecision,
   readDecisionHistory,
 } from "./decisions.js";

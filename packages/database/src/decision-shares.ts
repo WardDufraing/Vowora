@@ -33,11 +33,11 @@ import {
 import { appendAuthorizedOutboxEvent } from "./audit-outbox.js";
 import { createUuidV7 } from "./uuid.js";
 
-async function manager<HKT extends PgQueryResultHKT>(
+async function canManage<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   member: WeddingMembership,
 ) {
-  if (member.role === "partner") return;
+  if (member.role === "partner") return true;
   // The current membership loader checks the live access, staff assignment
   // and restrictions. A planner must additionally hold the lead designation.
   if (member.role === "planner" && permits(member, "edit")) {
@@ -53,9 +53,9 @@ async function manager<HKT extends PgQueryResultHKT>(
           eq(staff.isLead, true),
         ),
       );
-    if (lead) return;
+    if (lead) return true;
   }
-  throw new DecisionError("denied");
+  return false;
 }
 const roles = ["helper", "coordinator", "read_only_guest"];
 function effectiveAccess(member: WeddingMembership, shared: boolean | null) {
@@ -114,9 +114,20 @@ async function overview<HKT extends PgQueryResultHKT>(
         version: version ?? 0,
         shared: shared ?? false,
         access: effectiveAccess(target, shared),
+        sharedAccess: effectiveAccess(target, true),
       };
     }),
   };
+}
+
+export async function visibleShares<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+  id: string,
+) {
+  return (await canManage(db, member))
+    ? overview(db, member.weddingId, id)
+    : null;
 }
 
 export function decisionShares<HKT extends PgQueryResultHKT>(
@@ -141,9 +152,15 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
           visibility: "wedding_shared",
           resource: { kind: "existing", id },
         });
-        await manager(tx, (await reader(tx, actorId, weddingId)).member);
+        if (
+          !(await canManage(tx, (await reader(tx, actorId, weddingId)).member))
+        )
+          throw new DecisionError("denied");
       } else {
-        await manager(tx, await writer(call, { kind: "existing", id }));
+        if (
+          !(await canManage(tx, await writer(call, { kind: "existing", id })))
+        )
+          throw new DecisionError("denied");
         const locked = await lockedMembers(
           tx,
           weddingId,
@@ -153,13 +170,7 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
           )!,
         );
         const [membershipId, target] = locked.entries().next().value ?? [];
-        if (
-          !membershipId ||
-          !target ||
-          (change.shared &&
-            !permits(target, "view", "decisions", "explicitly_shared"))
-        )
-          throw new DecisionError("denied");
+        if (!membershipId || !target) throw new DecisionError("denied");
         const [before] = await tx
           .select()
           .from(shares)
@@ -170,8 +181,22 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
               eq(shares.decisionId, id),
             ),
           );
-        if ((before?.version ?? 0) !== change.expectedVersion)
+        // An area grant or expiry can change both sides of the confirmation
+        // without advancing the share version. Check under the membership lock.
+        const currentAccess = effectiveAccess(target, before?.shared ?? null);
+        const resultAccess = effectiveAccess(target, change.shared);
+        if (
+          (before?.version ?? 0) !== change.expectedVersion ||
+          ("expectedAccess" in change &&
+            currentAccess !== change.expectedAccess) ||
+          ("expectedResult" in change && resultAccess !== change.expectedResult)
+        )
           throw new DecisionError("conflict");
+        if (
+          change.shared &&
+          !permits(target, "view", "decisions", "explicitly_shared")
+        )
+          throw new DecisionError("denied");
         if ((before?.shared ?? false) !== change.shared) {
           const values = {
             shared: change.shared,
@@ -194,9 +219,7 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
             weddingId,
           ).loadWeddingMembership({ actorId: change.actorId, weddingId });
           if (!current) throw new DecisionError("denied");
-          const unchanged =
-            effectiveAccess(target, before?.shared ?? null) ===
-            effectiveAccess(target, change.shared);
+          const unchanged = currentAccess === resultAccess;
           await appendAuthorizedOutboxEvent(
             call.authorization,
             tx,

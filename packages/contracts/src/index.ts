@@ -1,4 +1,7 @@
 import {
+  decisionAttentionSchema,
+  decisionBoardSchema,
+  decisionDetailSchema,
   decisionSharesSchema,
   decisionShareCommandSchema,
   createDecisionSchema,
@@ -823,6 +826,18 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const decisionBoardResponseSchema = z.strictObject({
+  data: decisionBoardSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionAttentionResponseSchema = z.strictObject({
+  data: decisionAttentionSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionDetailResponseSchema = z.strictObject({
+  data: decisionDetailSchema,
+  meta: responseMetadataSchema,
+});
 export const decisionSharesResponseSchema = z.strictObject({
   data: decisionSharesSchema,
   meta: responseMetadataSchema,
@@ -2623,6 +2638,25 @@ export const openApiDocument = {
         "CreateDecision",
       ),
     },
+    "/api/v1/weddings/{weddingId}/decisions/attention": {
+      parameters: decisionPaths.slice(0, 1),
+      get: decisionOperation(
+        "decisionAttention",
+        "DecisionAttentionResponse",
+        "All visible Open and Deferred decisions, ordered by due or follow-up date.",
+      ),
+    },
+    "/api/v1/weddings/{weddingId}/decisions/board": {
+      parameters: decisionPaths.slice(0, 1),
+      get: {
+        ...decisionOperation(
+          "decisionBoard",
+          "DecisionBoardResponse",
+          "Chronological decision page with the current permission to link a guest group when creating a decision.",
+        ),
+        parameters: decisionPagination,
+      },
+    },
     "/api/v1/weddings/{weddingId}/decisions/categories": {
       parameters: decisionPaths.slice(0, 1),
       post: decisionOperation(
@@ -2661,6 +2695,17 @@ export const openApiDocument = {
         ],
       },
     },
+    "/api/v1/weddings/{weddingId}/decisions/{decisionId}/detail": {
+      parameters: decisionPaths,
+      get: {
+        ...decisionOperation(
+          "decisionDetail",
+          "DecisionDetailResponse",
+          "Decision with paginated history, category labels, permitted links and manager-only sharing controls in one snapshot.",
+        ),
+        parameters: decisionPagination,
+      },
+    },
     "/api/v1/weddings/{weddingId}/decisions/{decisionId}/shares": {
       parameters: decisionPaths,
       get: decisionOperation(
@@ -2671,7 +2716,7 @@ export const openApiDocument = {
       post: decisionOperation(
         "changeDecisionShare",
         "DecisionSharesResponse",
-        "Share or unshare this decision within current area permissions.",
+        "Share or unshare within area permissions. Alongside the required share version, send expectedAccess and expectedResult together to bind both sides of a confirmation.",
         "DecisionShareCommand",
       ),
     },
@@ -3325,6 +3370,11 @@ export const openApiDocument = {
         io: "input",
       }),
       DecisionResponse: z.toJSONSchema(decisionResponseSchema),
+      DecisionAttentionResponse: z.toJSONSchema(
+        decisionAttentionResponseSchema,
+      ),
+      DecisionBoardResponse: z.toJSONSchema(decisionBoardResponseSchema),
+      DecisionDetailResponse: z.toJSONSchema(decisionDetailResponseSchema),
       DecisionPageResponse: z.toJSONSchema(decisionPageResponseSchema),
       DecisionCatalogResponse: z.toJSONSchema(decisionCatalogResponseSchema),
       DecisionHistoryResponse: z.toJSONSchema(decisionHistoryResponseSchema),

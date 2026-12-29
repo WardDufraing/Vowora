@@ -143,6 +143,9 @@ export const decisionPageSchema = z.strictObject({
   items: z.array(decisionSchema.safeExtend({ editable: z.boolean() })).max(100),
   nextCursor: z.string().nullable(),
 });
+export const decisionBoardSchema = decisionPageSchema.extend({
+  canLinkGuests: z.boolean(),
+});
 export const decisionHistorySchema = z.strictObject({
   items: z
     .array(
@@ -161,20 +164,54 @@ export const decisionHistorySchema = z.strictObject({
   nextCursor: z.string().nullable(),
 });
 
-export const decisionShareCommandSchema = z.strictObject({
+const decisionAccess = z.enum(["none", "view", "edit"]);
+const shareChange = z.strictObject({
   actorId: id,
   shared: z.boolean(),
   expectedVersion: z.int32().nonnegative(),
 });
+// Keep pre-board v1 clients compatible. Confirmations always bind both levels.
+export const decisionShareCommandSchema = z.union([
+  shareChange,
+  shareChange.extend({
+    expectedAccess: decisionAccess,
+    expectedResult: decisionAccess,
+  }),
+]);
 export type DecisionShareCommand = z.infer<typeof decisionShareCommandSchema>;
-export const decisionSharesSchema = z.strictObject({
-  members: z.array(
-    z.strictObject({
-      actorId: id,
-      name: z.string(),
-      version: z.int32().nonnegative(),
-      shared: z.boolean(),
-      access: z.enum(["none", "view", "edit"]),
-    }),
-  ),
+const shareMember = z.strictObject({
+  actorId: id,
+  name: z.string(),
+  version: z.int32().nonnegative(),
+  shared: z.boolean(),
+  access: decisionAccess,
 });
+export const decisionSharesSchema = z.strictObject({
+  members: z.array(shareMember),
+});
+
+export const decisionAttentionSchema = z.array(
+  z.strictObject({
+    id,
+    title: label,
+    status: z.enum(["open", "deferred"]),
+    dueDate: day,
+    categoryId: categoryId.nullable(),
+    categoryName: label.nullable(),
+  }),
+);
+export const decisionDetailSchema = z.strictObject({
+  item: decisionSchema,
+  editable: z.boolean(),
+  catalog: decisionCatalogSchema,
+  shares: z
+    .strictObject({
+      members: z.array(shareMember.extend({ sharedAccess: decisionAccess })),
+    })
+    .nullable(),
+  linkedGroups: z.array(z.strictObject({ id, name: label })),
+  history: decisionHistorySchema,
+});
+export type DecisionAttention = z.infer<typeof decisionAttentionSchema>;
+export type DecisionPage = z.infer<typeof decisionPageSchema>;
+export type DecisionDetail = z.infer<typeof decisionDetailSchema>;
