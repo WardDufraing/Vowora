@@ -1,4 +1,5 @@
 "use client";
+import type { FocusEvent, ReactNode } from "react";
 import { ListChecks, ChevronRight } from "lucide-react";
 import {
   decisionAttentionResponseSchema,
@@ -17,6 +18,51 @@ import {
 } from "./common";
 import { DecisionEditor } from "./editor";
 import { CategoryManager } from "./controls";
+
+function keepFocusVisible(event: FocusEvent<HTMLElement>) {
+  const control = event.target;
+  // React also bubbles focus from portaled dialogs. Their own scroll
+  // container is independent of the page and the shell navigation.
+  if (!event.currentTarget.contains(control)) return;
+  const actions = control
+    .closest("form")
+    ?.querySelector<HTMLElement>(":scope > .button-row");
+  const nav = document.querySelector<HTMLElement>(".mobile-bottom-nav");
+  const header = document.querySelector<HTMLElement>(".app-shell__header");
+  const top = header?.getBoundingClientRect().bottom ?? 0;
+  let bottom = nav?.offsetHeight
+    ? nav.getBoundingClientRect().top
+    : window.innerHeight;
+  if (
+    actions &&
+    !actions.contains(control) &&
+    getComputedStyle(actions).position === "sticky"
+  ) {
+    bottom = Math.min(bottom, actions.getBoundingClientRect().top);
+  }
+  // Native Tab scrolling ignores fixed navigation and wrapped actions.
+  const rect = control.getBoundingClientRect();
+  if (rect.height && (rect.top < top + 4 || rect.bottom > bottom - 4)) {
+    window.scrollBy({
+      top: (rect.top + rect.bottom - top - bottom) / 2,
+      behavior: "instant",
+    });
+  }
+}
+
+export function DecisionSurface({
+  locale,
+  children,
+}: {
+  locale: Scope["locale"];
+  children: ReactNode;
+}) {
+  return (
+    <div className="decisions" lang={locale} onFocusCapture={keepFocusVisible}>
+      {children}
+    </div>
+  );
+}
 
 function Entry({
   scope,
@@ -59,6 +105,7 @@ export function DecisionCard({ scope }: { scope: Scope }) {
   return (
     <section
       className="decisions decision-card"
+      onFocusCapture={keepFocusVisible}
       aria-labelledby="attention-heading"
     >
       <h2 id="attention-heading">
@@ -171,6 +218,7 @@ export function DecisionBoard({
           key={String(data.catalog.canManageSuggested)}
           scope={scope}
           catalog={data.catalog}
+          accessChecked={accessChecked}
           checking={state !== "ready"}
           reload={reload}
           deny={deny}

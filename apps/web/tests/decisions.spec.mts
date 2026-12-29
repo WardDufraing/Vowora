@@ -226,6 +226,124 @@ test("the authenticated decision API rechecks links, cursors, shares and optimis
   );
 });
 
+test("mobile decision links, category and sharing controls stay visible in both tab directions", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { base, contexts, weddingId, close } = await weddingBrowser(
+        browser,
+        config.connectionString,
+        client,
+        schemaName,
+      );
+      try {
+        const [owner] = contexts;
+        const page = await owner.newPage();
+        const root = "/weddings/" + weddingId;
+        const title = "Open choice";
+        const created = await owner.request.post(
+          "/api/v1" + root + "/decisions",
+          {
+            headers: { origin: base },
+            data: { title, requestId: randomUUID() },
+          },
+        );
+        expect(created.status()).toBe(201);
+        const { id } = (await created.json()).data;
+        async function traverse() {
+          const controls = await page
+            .locator(".decisions :is(a[href], summary, button:enabled):visible")
+            .all();
+          expect(controls.length).toBeGreaterThan(1);
+          await controls[0]!.focus();
+          for (const [direction, steps] of [
+            ["Tab", controls.slice(1)],
+            ["Shift+Tab", controls.slice(0, -1).reverse()],
+          ] as const) {
+            for (const control of steps) {
+              await page.keyboard.press(direction);
+              await expect(control).toBeFocused();
+              const bounds = await control.evaluate((field) => {
+                const rect = field.getBoundingClientRect();
+                const top = document
+                  .querySelector(".app-shell__header")!
+                  .getBoundingClientRect().bottom;
+                const bottom = document
+                  .querySelector(".mobile-bottom-nav")!
+                  .getBoundingClientRect().top;
+                return {
+                  label:
+                    (field
+                      .closest("[role=group]")
+                      ?.getAttribute("aria-label") ?? "") +
+                    " " +
+                    field.textContent,
+                  visible: rect.top >= top && rect.bottom <= bottom,
+                  top,
+                  bottom,
+                  fieldTop: rect.top,
+                  fieldBottom: rect.bottom,
+                };
+              });
+              expect
+                .soft(bounds.visible, direction + " " + JSON.stringify(bounds))
+                .toBe(true);
+            }
+          }
+        }
+        await page.setViewportSize({ width: 320, height: 670 });
+        await page.goto(root + "/dashboard");
+        await expect(
+          page.getByRole("link", { name: new RegExp(title) }),
+        ).toBeVisible();
+        await traverse();
+        await page.goto(root + "/decisions");
+        await page.locator(".decision-categories summary").press("Enter");
+        const budget = page.getByRole("group", { name: "Budget", exact: true });
+        await expect(
+          budget.getByRole("button", { name: "Rename" }),
+        ).toBeVisible();
+        await expect(
+          budget.getByRole("button", { name: "Move up" }),
+        ).toBeEnabled();
+        await traverse();
+        await page.getByRole("button", { name: "Add category" }).click();
+        const category = page.getByRole("textbox", { name: "Category" });
+        await category.fill("New category");
+        await expect
+          .poll(() => page.evaluate(() => !!history.state?.voworaUnsavedGuard))
+          .toBe(true);
+        await page.goBack();
+        await page.getByRole("button", { name: "Stay", exact: true }).click();
+        await expect(category).toHaveValue("New category");
+        await category.fill("");
+        await page.keyboard.press("Escape");
+        await expect(page.getByRole("dialog")).toHaveCount(0);
+
+        await page.setViewportSize({ width: 320, height: 605 });
+        await page.goto(root + "/decisions/" + id);
+        await expect(
+          page.getByRole("button", { name: "Share · Fixture helper" }),
+        ).toBeVisible();
+        await traverse();
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+
 test("keyboard and mobile decisions stay scoped through dashboard, editing, sharing, revocation and history", async ({
   browser,
 }) => {
@@ -416,6 +534,22 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
         await refreshed;
         await expect(dialog.getByLabel("Category")).toHaveValue("Music");
         await page.keyboard.press("Escape");
+        const unsaved = page.getByRole("dialog", { name: "Unsaved changes" });
+        await expect(
+          unsaved.getByRole("button", { name: "Stay" }),
+        ).toBeFocused();
+        await page.keyboard.press("Escape");
+        await expect(dialog.getByLabel("Category")).toBeFocused();
+        await expect(dialog.getByLabel("Category")).toHaveValue("Music");
+        await dialog.getByRole("button", { name: "Cancel" }).click();
+        await unsaved.getByRole("button", { name: "Stay" }).click();
+        await expect(dialog.getByLabel("Category")).toHaveValue("Music");
+        await page.mouse.click(5, 5);
+        await unsaved.getByRole("button", { name: "Discard" }).click();
+        await expect(addCategory).toBeFocused();
+        await addCategory.press("Enter");
+        await expect(dialog.getByLabel("Category")).toHaveValue("");
+        await page.keyboard.press("Escape");
         await expect(addCategory).toBeFocused();
         await addCategory.press("Enter");
         await dialog.getByLabel("Category").fill("Music");
@@ -432,6 +566,18 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
         );
         await page.keyboard.press("Escape");
         await expect(dialog).toHaveCount(0);
+        const rename = page
+          .getByRole("group", { name: "Music", exact: true })
+          .getByRole("button", { name: "Rename" });
+        await rename.click();
+        await dialog.getByLabel("Category").fill("Ceremony music");
+        await page.keyboard.press("Escape");
+        await unsaved.getByRole("button", { name: "Save" }).click();
+        await expect(dialog).toHaveCount(0);
+        await expect(page.locator("#decision-heading")).toBeFocused();
+        await expect(
+          page.getByRole("group", { name: "Ceremony music", exact: true }),
+        ).toBeVisible();
         await page.setViewportSize({ width: 320, height: 740 });
         await page.goto(root + "/decisions?locale=de");
         await expect(

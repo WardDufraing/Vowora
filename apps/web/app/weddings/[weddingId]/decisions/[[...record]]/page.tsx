@@ -8,7 +8,7 @@ import { weddingLocale } from "../../../../../lib/wedding-messages";
 import { weddingSessionTag } from "../../../../../lib/wedding-session-tag";
 import { loadWeddingShellForActor } from "../../../../../lib/wedding-service";
 import { resolveWeddingShellNavigation } from "../../../../../lib/workspace-navigation";
-import { DecisionBoard } from "../board";
+import { DecisionBoard, DecisionSurface } from "../board";
 import { DecisionRecord } from "../record";
 
 export const dynamic = "force-dynamic";
@@ -70,11 +70,7 @@ export default async function DecisionsPage({
   const scope = { weddingId, locale, tag };
   return (
     <AppShell model={navigation}>
-      <div
-        className="decisions"
-        lang={locale}
-        key={[tag, locale, ...record].join("/")}
-      >
+      <DecisionSurface locale={locale} key={[tag, locale, ...record].join("/")}>
         {target ? (
           <DecisionRecord
             scope={scope}
@@ -84,7 +80,7 @@ export default async function DecisionsPage({
         ) : (
           <DecisionBoard scope={scope} create={create} />
         )}
-      </div>
+      </DecisionSurface>
     </AppShell>
   );
 }

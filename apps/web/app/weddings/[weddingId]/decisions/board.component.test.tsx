@@ -19,6 +19,7 @@ const guard = vi.hoisted(() => ({
 }));
 vi.mock("../../../../components/app-shell", () => ({
   useWorkspaceNavigationGuard: () => guard,
+  useNavigationPromptOpen: () => false,
 }));
 afterEach(() => vi.unstubAllGlobals());
 const scope = {
@@ -369,4 +370,42 @@ it("invalidates trash on catalog or target changes while retaining a separate dr
   });
   fireEvent(window, new Event("focus"));
   expect(await screen.findByDisplayValue("Transport")).toBeVisible();
+});
+
+it("keeps a category draft after a failed guarded save and blocks saves during revalidation", async () => {
+  let complete!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(creation))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          complete = resolve;
+        }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionBoard scope={scope} create={false} />);
+  fireEvent.click(await screen.findByText("Categories"));
+  fireEvent.click(screen.getByRole("button", { name: "Add category" }));
+  const name = await screen.findByRole("textbox", { name: "Category" });
+  fireEvent.change(name, { target: { value: "Ceremony" } });
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Save" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not confirm the save",
+  );
+  expect(screen.getByDisplayValue("Ceremony")).toHaveFocus();
+  const form = guard.register.mock.calls.at(-1)![0];
+  fireEvent(window, new Event("focus"));
+  await act(async () => {
+    expect(await form.save()).toEqual({
+      invalidFieldId: "decision-category-name",
+    });
+  });
+  expect(fetch).toHaveBeenCalledTimes(3);
+  complete(response({ ...creation, editable: false, creatable: false }));
+  await screen.findByText("No decisions yet");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByDisplayValue("Ceremony")).toBeNull();
 });

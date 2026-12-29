@@ -1,5 +1,11 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  useNavigationPromptOpen,
+  useWorkspaceNavigationGuard,
+  type GuardSaveResult,
+} from "../../../../components/app-shell";
+import { weddingMessages } from "../../../../lib/wedding-messages";
 import {
   suggestedDecisionCategories,
   decisionSharesResponseSchema,
@@ -29,7 +35,12 @@ type Command = {
   body: (name: string) => unknown;
   destructive?: boolean;
 };
-function useCommand({ scope, reload, deny }: Props) {
+function useCommand({
+  scope,
+  reload,
+  deny,
+  accessChecked,
+}: Props & { accessChecked?: () => boolean }) {
   const [command, set] = useState<Command>();
   const [pending, busy] = useState(false);
   const [error, setError] = useState<string>();
@@ -37,6 +48,45 @@ function useCommand({ scope, reload, deny }: Props) {
   const trigger = useRef<HTMLElement | null>(null);
   const [draftName, setDraftName] = useState("");
   const l = decisionMessages[scope.locale];
+  const m = weddingMessages(scope.locale);
+  const guard = useWorkspaceNavigationGuard();
+  const navigating = useNavigationPromptOpen();
+  const [confirmExit, setConfirmExit] = useState(false);
+  const stay = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const dirty = command?.name !== undefined && draftName !== command.name;
+  const save = useRef<() => Promise<GuardSaveResult>>(async () => false);
+  useLayoutEffect(() => {
+    save.current = async () => {
+      if (!command || !dirty) return false;
+      const saved = await run(command, true);
+      return saved || { invalidFieldId: "decision-category-name" };
+    };
+  });
+  // Only an edited category name owns a navigation guard. A board can
+  // have several other mounted commands, including one per trash button.
+  useEffect(() => {
+    if (!dirty || !guard) return;
+    const unregister = guard.register({
+      save: () => save.current(),
+      discard: () => set(undefined),
+      labels: {
+        title: m.unsavedTitle,
+        description: l.unsaved,
+        save: m.unsavedSave,
+        discard: m.unsavedDiscard,
+        stay: m.unsavedStay,
+        saveFailed: l.saveError,
+      },
+    });
+    guard.setDirty(true);
+    return unregister;
+  }, [dirty, guard, l, m]);
+  useEffect(() => {
+    if (confirmExit) stay.current?.focus();
+    else if (!pending) input.current?.focus();
+  }, [confirmExit, pending]);
+
   function show(next?: Command) {
     if (lock.current) return;
     if (next) {
@@ -46,12 +96,18 @@ function useCommand({ scope, reload, deny }: Props) {
           : null;
       setDraftName(next.name ?? "");
     }
+    setConfirmExit(false);
     setError(undefined);
     set(next);
   }
-  async function run(action: Command, name: string) {
+  async function run(action: Command, navigatingAway = false) {
     if (lock.current) return;
-    if (action.name !== undefined && !name.trim()) return setError(l.required);
+    setConfirmExit(false);
+    const name = draftName.trim();
+    const editing = action.name !== undefined;
+    if (editing && !name) return setError(l.required);
+    if (editing && !accessChecked?.()) return setError(l.checkAccess);
+    if (editing && !navigatingAway) guard?.setFormSaving(true);
     lock.current = true;
     busy(true);
     setError(undefined);
@@ -61,7 +117,7 @@ function useCommand({ scope, reload, deny }: Props) {
       const response = await writeDecision(
         scope,
         action.path,
-        action.body(name.trim()),
+        action.body(name),
         update ? "PATCH" : "POST",
       );
       if (response.status === 401) return deny();
@@ -84,19 +140,23 @@ function useCommand({ scope, reload, deny }: Props) {
       schema.parse(await response.json());
       trigger.current = null;
       set(undefined);
-      reload("saved");
+      if (!navigatingAway) reload("saved");
+      return true;
     } catch {
       setError(l.saveError);
     } finally {
+      if (editing && !navigatingAway) guard?.setFormSaving(false);
       lock.current = false;
       busy(false);
     }
   }
-  const dialog = command && (
+  const dialog = command && !navigating && (
     <Dialog.Root
       open
       onOpenChange={(open) => {
-        if (!open) show();
+        if (open || lock.current) return;
+        if (dirty) setConfirmExit(!confirmExit);
+        else show();
       }}
     >
       <Dialog.Portal>
@@ -109,66 +169,94 @@ function useCommand({ scope, reload, deny }: Props) {
           }}
           lang={scope.locale}
         >
-          <Dialog.Title>{command.title}</Dialog.Title>
-          <Dialog.Description>{command.description}</Dialog.Description>
-          <form
-            onSubmit={(event) => {
-              event.preventDefault();
-              void run(
-                command,
-                String(new FormData(event.currentTarget).get("name") ?? ""),
-              );
-            }}
-          >
-            {command.name !== undefined && (
-              <label className="field">
-                {l.category}
-                <input
-                  name="name"
-                  disabled={pending}
-                  required
-                  maxLength={200}
-                  value={draftName}
-                  onChange={(event) => {
-                    setDraftName(event.target.value);
-                  }}
-                  autoComplete="off"
-                />
-              </label>
-            )}
-            {error && <p role="alert">{error}</p>}
-            <div className="button-row">
-              <Dialog.Close
+          <Dialog.Title>
+            {confirmExit ? m.unsavedTitle : command.title}
+          </Dialog.Title>
+          <Dialog.Description>
+            {confirmExit ? l.unsaved : command.description}
+          </Dialog.Description>
+          {confirmExit ? (
+            <div className="dialog__actions">
+              <button
                 type="button"
-                className="button button--secondary"
-                disabled={pending}
+                ref={stay}
+                onClick={() => setConfirmExit(false)}
               >
-                {l.cancel}
-              </Dialog.Close>
-              {error === l.conflict ? (
-                <button
+                {m.unsavedStay}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  show();
+                  if (error === l.conflict) reload();
+                }}
+              >
+                {m.unsavedDiscard}
+              </button>
+              <button type="button" onClick={() => void run(command)}>
+                {m.unsavedSave}
+              </button>
+            </div>
+          ) : (
+            <form
+              onSubmit={(event) => {
+                event.preventDefault();
+                void run(command);
+              }}
+            >
+              {command.name !== undefined && (
+                <label className="field">
+                  {l.category}
+                  <input
+                    id="decision-category-name"
+                    ref={input}
+                    name="name"
+                    disabled={pending}
+                    required
+                    maxLength={200}
+                    value={draftName}
+                    onChange={(event) => {
+                      setDraftName(event.target.value);
+                    }}
+                    autoComplete="off"
+                  />
+                </label>
+              )}
+              {error && <p role="alert">{error}</p>}
+              <div className="button-row">
+                <Dialog.Close
                   type="button"
-                  onClick={() => {
-                    trigger.current = null;
-                    show();
-                    reload();
-                  }}
-                >
-                  {l.review}
-                </button>
-              ) : (
-                <button
-                  type="submit"
-                  className={
-                    command.destructive ? "decision-danger" : undefined
-                  }
+                  className="button button--secondary"
                   disabled={pending}
                 >
-                  {pending ? l.saving : command.title}
-                </button>
-              )}
-            </div>
-          </form>
+                  {l.cancel}
+                </Dialog.Close>
+                {error === l.conflict ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (dirty) return setConfirmExit(true);
+                      trigger.current = null;
+                      show();
+                      reload();
+                    }}
+                  >
+                    {l.review}
+                  </button>
+                ) : (
+                  <button
+                    type="submit"
+                    className={
+                      command.destructive ? "decision-danger" : undefined
+                    }
+                    disabled={pending}
+                  >
+                    {pending ? l.saving : command.title}
+                  </button>
+                )}
+              </div>
+            </form>
+          )}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -291,7 +379,11 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
 type Suggested = (typeof suggestedDecisionCategories)[number];
 const suggested = (id: string): id is Suggested =>
   suggestedDecisionCategories.some((value) => value === id);
-type CategoryProps = Props & { catalog: Catalog; checking: boolean };
+type CategoryProps = Props & {
+  catalog: Catalog;
+  checking: boolean;
+  accessChecked: () => boolean;
+};
 
 function useCategoryCommand(props: CategoryProps) {
   const { show, dialog } = useCommand(props);
