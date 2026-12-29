@@ -33,11 +33,11 @@ import {
 import { appendAuthorizedOutboxEvent } from "./audit-outbox.js";
 import { createUuidV7 } from "./uuid.js";
 
-async function manager<HKT extends PgQueryResultHKT>(
+async function canManage<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   member: WeddingMembership,
 ) {
-  if (member.role === "partner") return;
+  if (member.role === "partner") return true;
   // The current membership loader checks the live access, staff assignment
   // and restrictions. A planner must additionally hold the lead designation.
   if (member.role === "planner" && permits(member, "edit")) {
@@ -53,9 +53,9 @@ async function manager<HKT extends PgQueryResultHKT>(
           eq(staff.isLead, true),
         ),
       );
-    if (lead) return;
+    if (lead) return true;
   }
-  throw new DecisionError("denied");
+  return false;
 }
 const roles = ["helper", "coordinator", "read_only_guest"];
 function effectiveAccess(member: WeddingMembership, shared: boolean | null) {
@@ -114,9 +114,20 @@ async function overview<HKT extends PgQueryResultHKT>(
         version: version ?? 0,
         shared: shared ?? false,
         access: effectiveAccess(target, shared),
+        sharedAccess: effectiveAccess(target, true),
       };
     }),
   };
+}
+
+export async function visibleShares<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+  id: string,
+) {
+  return (await canManage(db, member))
+    ? overview(db, member.weddingId, id)
+    : null;
 }
 
 export function decisionShares<HKT extends PgQueryResultHKT>(
@@ -141,9 +152,15 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
           visibility: "wedding_shared",
           resource: { kind: "existing", id },
         });
-        await manager(tx, (await reader(tx, actorId, weddingId)).member);
+        if (
+          !(await canManage(tx, (await reader(tx, actorId, weddingId)).member))
+        )
+          throw new DecisionError("denied");
       } else {
-        await manager(tx, await writer(call, { kind: "existing", id }));
+        if (
+          !(await canManage(tx, await writer(call, { kind: "existing", id })))
+        )
+          throw new DecisionError("denied");
         const locked = await lockedMembers(
           tx,
           weddingId,

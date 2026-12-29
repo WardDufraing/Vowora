@@ -1,3 +1,5 @@
+import { DecisionCard } from "../decisions/board";
+import { weddingSessionTag } from "../../../../lib/wedding-session-tag";
 import { headers } from "next/headers";
 import { notFound, redirect } from "next/navigation";
 import { z } from "zod";
@@ -54,6 +56,16 @@ export default async function WeddingDashboardPage({
       <div lang={locale}>
         <h1>{navigation.labels.dashboardTitle}</h1>
         <p className="lede">{navigation.labels.dashboardDescription}</p>
+        {navigation.destinations.some((d) => d.id === "decisions") && (
+          <DecisionCard
+            key={weddingSessionTag(session.session.id, weddingId.data)}
+            scope={{
+              weddingId: weddingId.data,
+              locale,
+              tag: weddingSessionTag(session.session.id, weddingId.data),
+            }}
+          />
+        )}
       </div>
     </AppShell>
   );

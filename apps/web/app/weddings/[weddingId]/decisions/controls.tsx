@@ -1,0 +1,397 @@
+import * as Dialog from "@radix-ui/react-dialog";
+import { useRef, useState } from "react";
+import {
+  suggestedDecisionCategories,
+  decisionSharesResponseSchema,
+  decisionResponseSchema,
+  decisionCatalogResponseSchema,
+  type DecisionCategoryCommand,
+  type DecisionDetail,
+} from "@vowora/contracts";
+import { decisionMessages } from "../../../../lib/decision-messages";
+import {
+  categoryName,
+  writeDecision,
+  type Catalog,
+  type Scope,
+} from "./common";
+
+type Props = { scope: Scope; deny: () => void; reload: () => void };
+type Command = {
+  title: string;
+  description: string;
+  name?: string;
+  path: string;
+  body: (name: string) => unknown;
+  destructive?: boolean;
+};
+function useCommand({ scope, reload, deny }: Props) {
+  const [command, set] = useState<Command>();
+  const [pending, busy] = useState(false);
+  const [error, setError] = useState<string>();
+  const lock = useRef(false);
+  const l = decisionMessages[scope.locale];
+  function show(next?: Command) {
+    if (lock.current) return;
+    setError(undefined);
+    set(next);
+  }
+  async function run(action: Command, name: string) {
+    if (lock.current) return;
+    if (action.name !== undefined && !name.trim()) return setError(l.required);
+    lock.current = true;
+    busy(true);
+    setError(undefined);
+    try {
+      const update =
+        action.path !== "/categories" && !action.path.endsWith("/shares");
+      const response = await writeDecision(
+        scope,
+        action.path,
+        action.body(name.trim()),
+        update ? "PATCH" : "POST",
+      );
+      if (response.status === 401 || response.status === 403) return deny();
+      if (response.status === 409 || response.status === 400)
+        return setError(l.conflict);
+      if (!response.ok) throw new Error();
+      const schema = update
+        ? decisionResponseSchema
+        : action.path === "/categories"
+          ? decisionCatalogResponseSchema
+          : decisionSharesResponseSchema;
+      schema.parse(await response.json());
+      set(undefined);
+      reload();
+      document.getElementById("decision-heading")?.focus();
+    } catch {
+      setError(l.saveError);
+    } finally {
+      lock.current = false;
+      busy(false);
+    }
+  }
+  const dialog = command && (
+    <Dialog.Root
+      open
+      onOpenChange={(open) => {
+        if (!open) show();
+      }}
+    >
+      <Dialog.Portal>
+        <Dialog.Overlay className="dialog__overlay" />
+        <Dialog.Content
+          className="dialog__content decisions"
+          lang={scope.locale}
+        >
+          <Dialog.Title>{command.title}</Dialog.Title>
+          <Dialog.Description>{command.description}</Dialog.Description>
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void run(
+                command,
+                String(new FormData(event.currentTarget).get("name") ?? ""),
+              );
+            }}
+          >
+            {command.name !== undefined && (
+              <label className="field">
+                {l.category}
+                <input
+                  name="name"
+                  disabled={pending}
+                  required
+                  maxLength={200}
+                  defaultValue={command.name}
+                  autoComplete="off"
+                />
+              </label>
+            )}
+            {error && <p role="alert">{error}</p>}
+            <div className="button-row">
+              <Dialog.Close
+                type="button"
+                className="button button--secondary"
+                disabled={pending}
+              >
+                {l.cancel}
+              </Dialog.Close>
+              {error === l.conflict ? (
+                <button type="button" onClick={reload}>
+                  {l.review}
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  className={
+                    command.destructive ? "decision-danger" : undefined
+                  }
+                  disabled={pending}
+                >
+                  {pending ? l.saving : command.title}
+                </button>
+              )}
+            </div>
+          </form>
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+  return { show, dialog };
+}
+
+export function RecordControls(props: Props & { detail: DecisionDetail }) {
+  const {
+    scope,
+    detail: { item, editable, shares },
+  } = props;
+  const { show, dialog } = useCommand(props);
+  const l = decisionMessages[scope.locale];
+  const path = "/" + item.id;
+  const reopen = item.status === "decided";
+  const access = (level: "edit" | "view" | "none") =>
+    level === "edit" ? l.accessEdit : l[level];
+  return (
+    <>
+      {editable && item.status !== "cancelled" && (
+        <button
+          className="button button--secondary"
+          onClick={() =>
+            show({
+              path,
+              title: reopen ? l.reopen : l.cancelDecision,
+              description: item.title + (reopen ? "" : " · " + l.cancelInfo),
+              destructive: !reopen,
+              body: () => ({
+                expectedVersion: item.version,
+                status: reopen ? "open" : "cancelled",
+              }),
+            })
+          }
+        >
+          {reopen ? l.reopen : l.cancelDecision}
+        </button>
+      )}
+      {!!shares?.members.length && (
+        <section>
+          <h2>{l.shareTitle}</h2>
+          <p>{l.shareInfo}</p>
+          <ul>
+            {shares.members.map((member) => (
+              <li className="decision-control" key={member.actorId}>
+                <span>
+                  <strong>{member.name}</strong> · {access(member.access)}
+                  {member.shared && " · " + l.shared}
+                </span>
+                {(member.shared || member.sharedAccess !== "none") && (
+                  <button
+                    className="button button--secondary"
+                    onClick={() =>
+                      show({
+                        path: path + "/shares",
+                        title: member.shared ? l.unshare : l.share,
+                        description: [
+                          member.name,
+                          item.title,
+                          access(member.access) +
+                            " → " +
+                            access(
+                              member.shared ? "none" : member.sharedAccess,
+                            ),
+                          l.shareInfo,
+                        ].join(" · "),
+                        destructive: member.shared,
+                        body: () => ({
+                          actorId: member.actorId,
+                          expectedVersion: member.version,
+                          shared: !member.shared,
+                        }),
+                      })
+                    }
+                  >
+                    {member.shared ? l.unshare : l.share} · {member.name}
+                  </button>
+                )}
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {dialog}
+    </>
+  );
+}
+
+type Suggested = (typeof suggestedDecisionCategories)[number];
+const suggested = (id: string): id is Suggested =>
+  suggestedDecisionCategories.some((value) => value === id);
+export function CategoryManager(props: Props & { catalog: Catalog }) {
+  const {
+      scope: { locale },
+      catalog,
+    } = props,
+    l = decisionMessages[locale];
+  const { show, dialog } = useCommand(props);
+  const ids = catalog.items.map((item) => item.id).filter(suggested);
+  function manage(
+    title: string,
+    description: string,
+    action: (name: string) => DecisionCategoryCommand["change"],
+    name?: string,
+    destructive = false,
+  ) {
+    show({
+      path: "/categories",
+      title,
+      description,
+      destructive,
+      ...(name !== undefined ? { name } : {}),
+      body: (value) => ({
+        expectedVersion: catalog.version,
+        change: action(value),
+      }),
+    });
+  }
+  return (
+    <details className="decision-categories">
+      <summary>{l.categories}</summary>
+      <button
+        onClick={() =>
+          manage(
+            l.newCategory,
+            l.categories,
+            (name) => ({ action: "create", name }),
+            "",
+          )
+        }
+      >
+        {l.newCategory}
+      </button>
+      <ul>
+        {catalog.items.map((item) => {
+          const { id, hidden, expiresAt, assigned } = item;
+          const label = categoryName(locale, id, item.name);
+          if (suggested(id) && !catalog.canManageSuggested) return null;
+          const index = suggested(id) ? ids.indexOf(id) : -1;
+          function move(shift: number) {
+            const order = [...ids];
+            order.splice(index + shift, 0, ...order.splice(index, 1));
+            manage(shift < 0 ? l.up : l.down, label, () => ({
+              action: "order",
+              ids: order,
+            }));
+          }
+          return (
+            <li key={id} className="decision-control">
+              <strong>
+                {label}
+                {hidden && " · " + l.hidden}
+                {expiresAt &&
+                  " · " +
+                    l.expires +
+                    " " +
+                    new Intl.DateTimeFormat(locale, {
+                      dateStyle: "medium",
+                      timeStyle: "short",
+                    }).format(new Date(expiresAt))}
+              </strong>
+              <div role="group" aria-label={label} className="button-row">
+                {expiresAt ? (
+                  <>
+                    <button
+                      onClick={() =>
+                        manage(l.restore, label, () => ({
+                          action: "restore",
+                          id,
+                        }))
+                      }
+                    >
+                      {l.restore}
+                    </button>
+                    <button
+                      onClick={() =>
+                        manage(
+                          l.delete,
+                          label + " · " + l.deleteInfo,
+                          () => ({ action: "delete", id, confirmName: label }),
+                          undefined,
+                          true,
+                        )
+                      }
+                    >
+                      {l.delete}
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <button
+                      onClick={() =>
+                        manage(
+                          l.rename,
+                          label,
+                          (name) => ({ action: "rename", name, id }),
+                          label,
+                        )
+                      }
+                    >
+                      {l.rename}
+                    </button>
+                    {suggested(id) ? (
+                      <>
+                        <button disabled={index === 0} onClick={() => move(-1)}>
+                          {l.up}
+                        </button>
+                        <button
+                          disabled={index === ids.length - 1}
+                          onClick={() => move(1)}
+                        >
+                          {l.down}
+                        </button>
+                        <button
+                          onClick={() =>
+                            manage(hidden ? l.restore : l.hide, label, () => ({
+                              action: "hide",
+                              id,
+                              hidden: !hidden,
+                            }))
+                          }
+                        >
+                          {hidden ? l.restore : l.hide}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        onClick={() =>
+                          manage(
+                            l.trash,
+                            label +
+                              " · " +
+                              l.trashInfo +
+                              " · " +
+                              new Intl.NumberFormat(locale).format(assigned),
+                            () => ({
+                              action: "trash",
+                              id,
+                              confirmName: label,
+                              confirmCount: assigned,
+                            }),
+                            undefined,
+                            true,
+                          )
+                        }
+                      >
+                        {l.trash}
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+      {dialog}
+    </details>
+  );
+}

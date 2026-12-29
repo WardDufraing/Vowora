@@ -26,6 +26,7 @@ import { Manager } from "./manager";
 import { GuestEditor } from "./editor";
 
 type GuestsProps = {
+  initialGroup?: string | undefined;
   tag: string;
   weddingId: string;
   locale: AppLocale;
@@ -51,6 +52,7 @@ export function Guests(props: GuestsProps) {
 }
 
 function GuestDirectory({
+  initialGroup,
   tag,
   weddingId,
   locale,
@@ -61,7 +63,7 @@ function GuestDirectory({
   const [managing, setManaging] = useState<GuestCatalog>();
   const d = directoryMessages[locale];
   const [filter, setFilter] = useState(emptyFilter);
-  const [panel, setPanel] = useState<string>();
+  const [panel, setPanel] = useState<string | undefined>(initialGroup);
   const [panelRevision, setPanelRevision] = useState(0);
   const [changed, setChanged] = useState(false);
   const filtered = active(filter);
@@ -98,7 +100,7 @@ function GuestDirectory({
     // while the tab is regaining focus.
     const preview = panel === "preparing" || panel === "export";
     if (
-      (panel && results?.catalog.version !== data.catalog.version) ||
+      (panel && results && results.catalog.version !== data.catalog.version) ||
       (preview && !data.exportable) ||
       ((editing || managing) && !data.editable) ||
       (managing?.canManageParts && !data.catalog.canManageParts) ||

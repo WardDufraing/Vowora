@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { and, desc, eq, lt, sql } from "drizzle-orm";
+import { and, desc, eq, lt, sql, inArray } from "drizzle-orm";
 import type { PgQueryResultHKT } from "drizzle-orm/pg-core";
 import {
   createDecisionSchema,
@@ -16,6 +16,7 @@ import {
 } from "@vowora/domain";
 import {
   decisions as d,
+  decisionCategories as categories,
   decisionHistory as history,
   guestGroups,
   user,
@@ -39,6 +40,7 @@ import {
   snapshot,
 } from "./decision-access.js";
 import { assignment, catalog, purgeExpired } from "./decision-categories.js";
+import { visibleShares } from "./decision-shares.js";
 import { activity, projection, saveChange } from "./decision-changes.js";
 
 type Page = {
@@ -78,6 +80,46 @@ async function checkLink<HKT extends PgQueryResultHKT>(
       and(eq(guestGroups.weddingId, member.weddingId), eq(guestGroups.id, id)),
     );
   if (!guest) throw new DecisionError("denied");
+}
+
+// Dashboard entries deliberately exclude notes, options, guest links and
+// catalog metadata. Apply record scope before projecting any titles or dates.
+export function decisionAttention<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  input: { actorId: string; weddingId: string },
+) {
+  return snapshot(db).transaction(async (tx) => {
+    const { member } = await reader(tx, input.actorId, input.weddingId);
+    if (
+      !permits(member, "view") &&
+      !permits(member, "view", "decisions", "explicitly_shared")
+    )
+      throw new DecisionError("denied");
+    return tx
+      .select({
+        id: d.id,
+        title: d.title,
+        status: d.status,
+        dueDate: d.dueDate,
+        categoryId: d.categoryId,
+        categoryName: categories.name,
+      })
+      .from(d)
+      .leftJoin(
+        categories,
+        and(
+          eq(categories.weddingId, d.weddingId),
+          eq(categories.id, d.categoryId),
+        ),
+      )
+      .where(
+        and(
+          recordsFor(member, "view"),
+          inArray(d.status, ["open", "deferred"]),
+        ),
+      )
+      .orderBy(d.dueDate, d.id);
+  });
 }
 
 export async function listDecisions<HKT extends PgQueryResultHKT>(
@@ -124,6 +166,7 @@ export async function listDecisions<HKT extends PgQueryResultHKT>(
         items,
         editable,
         creatable: editable,
+        canLinkGuests: editable && permits(member, "view", "guests"),
         catalog: await catalog(tx, member, new Date()),
         next:
           last && rows.length > limit
@@ -166,7 +209,7 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   operation: AuthorizedServerOperation,
   id: string,
-  input: Page,
+  input: Page & { includeDetail?: boolean },
 ) {
   return withAuthorizedTenantTransaction(
     snapshot(db),
@@ -261,7 +304,11 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
           };
         });
       const last = items.at(-1);
+      const detail = input.includeDetail
+        ? await decisionDetail(call.session, member, id, items)
+        : undefined;
       return {
+        detail,
         items,
         next:
           last && rows.length > limit
@@ -270,6 +317,55 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
       };
     },
   );
+}
+
+// Resolve the current item, attribution, linked guest names and sharing
+// controls in the same repeatable-read transaction as the history page.
+async function decisionDetail<HKT extends PgQueryResultHKT>(
+  db: WeddingDatabase<HKT>,
+  member: WeddingMembership,
+  id: string,
+  historyPage: readonly {
+    previous: DecisionFields | null;
+    current: DecisionFields;
+  }[],
+) {
+  const [row] = await db
+    .select({
+      ...projection,
+      editable: sql<boolean>`${recordsFor(member, "edit")}`,
+    })
+    .from(d)
+    .where(and(target(member.weddingId, id), recordsFor(member, "view")));
+  if (!row) throw new DecisionError("denied");
+  const { editable, ...fields } = row;
+  const item = visible(fields, member);
+  const links = [
+    item.guestGroupId,
+    ...historyPage.flatMap((change) => [
+      change.previous?.guestGroupId,
+      change.current.guestGroupId,
+    ]),
+  ].filter((v): v is string => !!v);
+  const linkedGroups =
+    links.length && permits(member, "view", "guests")
+      ? await db
+          .select({ id: guestGroups.id, name: guestGroups.name })
+          .from(guestGroups)
+          .where(
+            and(
+              eq(guestGroups.weddingId, member.weddingId),
+              inArray(guestGroups.id, links),
+            ),
+          )
+      : [];
+  return {
+    item,
+    editable,
+    linkedGroups,
+    catalog: await catalog(db, member, new Date()),
+    shares: await visibleShares(db, member, id),
+  };
 }
 
 export function createDecision<HKT extends PgQueryResultHKT>(

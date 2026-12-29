@@ -19,6 +19,7 @@ import {
   readDecision,
   readDecisionHistory,
   listDecisions,
+  decisionAttention,
 } from "./decisions.js";
 import { decisionShares } from "./decision-shares.js";
 import { manageDecisionCategories } from "./decision-categories.js";
@@ -58,6 +59,14 @@ function as(db: DB, weddingId: string, actorId: string) {
       expectedVersion: number,
       patch: Omit<UpdateDecision, "expectedVersion">,
     ) => updateDecision(db, await op(id), id, { expectedVersion, ...patch }),
+    attention: () => decisionAttention(db, { actorId, weddingId }),
+    detail: async (id: string) =>
+      (
+        await readDecisionHistory(db, await view(id), id, {
+          limit: 25,
+          includeDetail: true,
+        })
+      ).detail!,
     history: async (id: string, limit = 25) =>
       readDecisionHistory(db, await view(id), id, { limit }),
     share: async (
@@ -163,6 +172,71 @@ describe("wedding decisions", () => {
         ).toHaveLength(2);
         expect(JSON.stringify(rows)).not.toMatch(/Synthetic|Both|Band|2027-09/);
       }
+    });
+  });
+  it("returns all and only authorized unresolved summaries in date order, with no private fields", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId, foreignWeddingId } = await seed(db);
+      const partner = as(db, weddingId, actor.partner);
+      const helper = as(db, weddingId, actor.helper);
+      await as(db, foreignWeddingId, actor.outsider).create();
+      await expect(
+        as(db, foreignWeddingId, actor.partner).attention(),
+      ).rejects.toMatchObject({ reason: "denied" });
+      for (const status of ["cancelled", "decided"] as const) {
+        await partner.create({
+          ...record(),
+          status,
+          outcome:
+            status === "decided" ? { kind: "custom", value: "Details" } : null,
+        });
+      }
+      expect(await partner.attention()).toEqual([]);
+      const undated = await partner.create();
+      for (let i = 0; i < 25; i++)
+        await partner.create({ ...record(), dueDate: "2028-07-14" });
+      const { id } = await partner.create({
+        ...record(),
+        title: "Venue choice",
+        categoryId: "venue",
+        options: ["private"],
+        status: "deferred",
+        dueDate: "2028-02-29",
+        reminderDate: "2028-02-28",
+      });
+      await partner.categories({
+        action: "rename",
+        id: "venue",
+        name: "Location",
+      });
+      await partner.categories({ action: "hide", id: "venue", hidden: true });
+      const rows = await partner.attention();
+      expect(rows).toHaveLength(27);
+      expect(rows.at(-1)?.id).toBe(undated.id);
+      expect(rows[0]).toEqual({
+        id,
+        title: "Venue choice",
+        categoryId: "venue",
+        categoryName: "Location",
+        status: "deferred",
+        dueDate: "2028-02-29",
+      });
+      expect(await helper.attention()).toEqual([]);
+      await partner.share(id, actor.helper, true);
+      expect(await helper.attention()).toEqual([rows[0]]);
+      expect(await helper.detail(id)).toMatchObject({
+        item: { id },
+        editable: false,
+        shares: null,
+        linkedGroups: [],
+      });
+      expect((await partner.detail(id)).shares?.members).toMatchObject([
+        { shared: true, access: "view" },
+      ]);
+      await partner.share(id, actor.helper, false, 1);
+      expect(await helper.attention()).toEqual([]);
+      await expect(helper.detail(id)).rejects.toThrow();
     });
   });
   it("orders unresolved decisions first with stale and foreign anchors rejected", async () => {
@@ -375,6 +449,10 @@ describe("Decision sharing and tenant boundaries", () => {
         }),
       ).rejects.toMatchObject({ reason: "denied" });
       await expect(foreign.list()).rejects.toMatchObject({ reason: "denied" });
+      await expect(foreign.attention()).rejects.toMatchObject({
+        reason: "denied",
+      });
+      await expect(foreign.detail(id)).rejects.toThrow();
       await expect(foreign.history(id)).rejects.toThrow();
       await expect(foreign.share(id, actor.helper, true)).rejects.toThrow();
       await expect(planner.share(id, actor.helper, true)).rejects.toMatchObject(
@@ -400,11 +478,17 @@ describe("Decision sharing and tenant boundaries", () => {
         await planner.read(id),
         await planner.list(),
         await planner.history(id),
+        await planner.detail(id),
+        await planner.attention(),
       ]) {
         expect(JSON.stringify(result)).not.toContain(guestGroupId);
         expect(JSON.stringify(result)).not.toContain("guestGroupId");
       }
       expect((await partner.read(id)).guestGroupId).toBe(guestGroupId);
+      expect((await partner.detail(id)).linkedGroups).toEqual([
+        { id: guestGroupId, name: "Private guest" },
+      ]);
+      expect((await planner.detail(id)).linkedGroups).toEqual([]);
       const stale = await planner.op(id);
       await db
         .update(t.weddingOrganizationAccesses)
@@ -421,6 +505,8 @@ describe("Decision sharing and tenant boundaries", () => {
         }),
       ).rejects.toThrow();
       await expect(planner.history(id)).rejects.toThrow();
+      await expect(planner.detail(id)).rejects.toThrow();
+      await expect(planner.attention()).rejects.toThrow();
     });
   });
 });
@@ -795,7 +881,7 @@ describe("Decision scope changes", () => {
       const beforeReShare = await helper.view(id);
       const revoked = await partner.share(id, actor.helper, false, 1);
       expect(revoked.members).toMatchObject([
-        { access: "none", shared: false },
+        { access: "none", shared: false, sharedAccess: "edit" },
       ]);
       expect(
         (await decisionShares(db, await partner.view(id), id)).members,

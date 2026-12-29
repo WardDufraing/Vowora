@@ -81,6 +81,7 @@ describe("wedding dashboard deep link", () => {
       workspaces: [],
     });
     resolveNavigation.mockReturnValue({
+      destinations: [],
       labels: { dashboardTitle: "Dashboard", dashboardDescription: "Ready" },
     });
     render(
@@ -98,5 +99,6 @@ describe("wedding dashboard deep link", () => {
       }),
     );
     expect(screen.getByRole("heading", { name: "Dashboard" })).toBeVisible();
+    expect(screen.queryByText("Decisions needing attention")).toBeNull();
   });
 });

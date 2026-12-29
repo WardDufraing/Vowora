@@ -139,6 +139,7 @@ export const decisionCatalogSchema = z.strictObject({
 export const decisionPageSchema = z.strictObject({
   editable: z.boolean(),
   creatable: z.boolean(),
+  canLinkGuests: z.boolean(),
   catalog: decisionCatalogSchema,
   items: z.array(decisionSchema.safeExtend({ editable: z.boolean() })).max(100),
   nextCursor: z.string().nullable(),
@@ -175,6 +176,29 @@ export const decisionSharesSchema = z.strictObject({
       version: z.int32().nonnegative(),
       shared: z.boolean(),
       access: z.enum(["none", "view", "edit"]),
+      sharedAccess: z.enum(["none", "view", "edit"]),
     }),
   ),
 });
+
+export const decisionAttentionSchema = z.array(
+  z.strictObject({
+    id,
+    title: label,
+    status: z.enum(["open", "deferred"]),
+    dueDate: day,
+    categoryId: categoryId.nullable(),
+    categoryName: label.nullable(),
+  }),
+);
+export const decisionDetailSchema = z.strictObject({
+  item: decisionSchema,
+  editable: z.boolean(),
+  catalog: decisionCatalogSchema,
+  shares: decisionSharesSchema.nullable(),
+  linkedGroups: z.array(z.strictObject({ id, name: label })),
+  history: decisionHistorySchema,
+});
+export type DecisionAttention = z.infer<typeof decisionAttentionSchema>;
+export type DecisionPage = z.infer<typeof decisionPageSchema>;
+export type DecisionDetail = z.infer<typeof decisionDetailSchema>;

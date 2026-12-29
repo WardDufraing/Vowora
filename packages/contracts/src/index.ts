@@ -1,4 +1,6 @@
 import {
+  decisionAttentionSchema,
+  decisionDetailSchema,
   decisionSharesSchema,
   decisionShareCommandSchema,
   createDecisionSchema,
@@ -823,6 +825,14 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const decisionAttentionResponseSchema = z.strictObject({
+  data: decisionAttentionSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionDetailResponseSchema = z.strictObject({
+  data: decisionDetailSchema,
+  meta: responseMetadataSchema,
+});
 export const decisionSharesResponseSchema = z.strictObject({
   data: decisionSharesSchema,
   meta: responseMetadataSchema,
@@ -2623,6 +2633,14 @@ export const openApiDocument = {
         "CreateDecision",
       ),
     },
+    "/api/v1/weddings/{weddingId}/decisions/attention": {
+      parameters: decisionPaths.slice(0, 1),
+      get: decisionOperation(
+        "decisionAttention",
+        "DecisionAttentionResponse",
+        "All visible Open and Deferred decisions, ordered by due or follow-up date.",
+      ),
+    },
     "/api/v1/weddings/{weddingId}/decisions/categories": {
       parameters: decisionPaths.slice(0, 1),
       post: decisionOperation(
@@ -2659,6 +2677,17 @@ export const openApiDocument = {
             schema: { type: "string", pattern: '^"[1-9][0-9]*"$' },
           },
         ],
+      },
+    },
+    "/api/v1/weddings/{weddingId}/decisions/{decisionId}/detail": {
+      parameters: decisionPaths,
+      get: {
+        ...decisionOperation(
+          "decisionDetail",
+          "DecisionDetailResponse",
+          "Decision with paginated history, category labels, permitted links and manager-only sharing controls in one snapshot.",
+        ),
+        parameters: decisionPagination,
       },
     },
     "/api/v1/weddings/{weddingId}/decisions/{decisionId}/shares": {
@@ -3325,6 +3354,10 @@ export const openApiDocument = {
         io: "input",
       }),
       DecisionResponse: z.toJSONSchema(decisionResponseSchema),
+      DecisionAttentionResponse: z.toJSONSchema(
+        decisionAttentionResponseSchema,
+      ),
+      DecisionDetailResponse: z.toJSONSchema(decisionDetailResponseSchema),
       DecisionPageResponse: z.toJSONSchema(decisionPageResponseSchema),
       DecisionCatalogResponse: z.toJSONSchema(decisionCatalogResponseSchema),
       DecisionHistoryResponse: z.toJSONSchema(decisionHistoryResponseSchema),

@@ -1674,3 +1674,135 @@ body:has(.app-shell) .app-preferences {
   max-height: none;
   padding-bottom: calc(var(--space-6) + env(safe-area-inset-bottom));
 }
+
+.decisions {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.decisions header,
+.decision-control,
+.decision-entries a,
+.decision-meta,
+.decision-card h2 {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+}
+.decisions header,
+.decision-control,
+.decision-entries a {
+  justify-content: space-between;
+}
+.decisions header,
+.decision-control,
+.decision-meta {
+  flex-wrap: wrap;
+}
+.decisions :is(h1, h2, h3, ul, form),
+.decision-values,
+.decision-categories {
+  margin-block: var(--space-4);
+}
+.decision-card {
+  padding: var(--space-5);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: var(--card);
+  color: var(--card-foreground);
+  box-shadow: var(--shadow-raised);
+}
+.decision-card h2 {
+  margin-top: 0;
+  font-size: var(--text-xl);
+}
+.decisions svg {
+  flex-shrink: 0;
+}
+.decision-control,
+.decision-entries a,
+.decision-change {
+  border-block-end: 1px solid var(--border);
+  padding: var(--space-3) var(--space-2);
+}
+.decision-entries a {
+  color: var(--foreground);
+  text-decoration: none;
+  min-height: 2.75rem;
+}
+.decision-entries a:is(:hover, :focus-visible) {
+  background: var(--muted);
+}
+.decision-entries strong {
+  text-decoration: underline;
+  text-underline-offset: 0.18em;
+}
+.decision-meta {
+  margin-block-start: var(--space-2);
+  color: var(--muted-foreground);
+  font-size: var(--text-sm);
+}
+.decision-status {
+  padding: var(--space-1) var(--space-3);
+  color: var(--accent-foreground);
+  background: var(--accent);
+  border-radius: var(--radius-control);
+  font-weight: 600;
+}
+.decisions summary {
+  cursor: pointer;
+  min-height: 2.75rem;
+  padding-block: var(--space-2);
+}
+.decision-categories summary,
+.decision-values dt {
+  font-weight: 700;
+}
+.decision-values dt {
+  margin-block-start: var(--space-3);
+}
+.decision-values dd {
+  white-space: pre-wrap;
+}
+.decision-values ul {
+  list-style: disc;
+  margin: 0;
+  padding-inline-start: var(--space-5);
+}
+.decision-change > div,
+.decision-dates {
+  display: grid;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(15rem, 100%), 1fr));
+}
+.decisions fieldset {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+}
+.decisions :is(form > *, fieldset > *, .field, .field > div) {
+  min-width: 0;
+}
+.decisions textarea {
+  width: 100%;
+  padding: var(--space-3);
+  border: 1px solid var(--control-border);
+  border-radius: var(--radius-control);
+  background: var(--card);
+  color: var(--card-foreground);
+  resize: vertical;
+}
+.decisions :is(input, textarea, select) {
+  scroll-margin-block: var(--space-16);
+}
+.decisions .button-row .decision-danger:not(:disabled) {
+  background: var(--destructive);
+  color: var(--destructive-surface);
+}
+@media (max-width: 40rem) and (min-height: 34rem) {
+  .decisions:not(.dialog__content) form > .button-row {
+    position: sticky;
+    bottom: calc(5rem + env(safe-area-inset-bottom));
+    background: var(--background);
+    padding-block: var(--space-2);
+  }
+}

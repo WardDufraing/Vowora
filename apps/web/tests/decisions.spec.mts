@@ -1,3 +1,4 @@
+import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
 import {
@@ -155,6 +156,251 @@ test("the authenticated decision API rechecks links, cursors, shares and optimis
         expect((await share(true, 2)).status()).toBe(200);
         expect((await helper.get(path)).status()).toBe(200);
         expect((await helper.get(more)).status()).toBe(400);
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+
+test("keyboard and mobile decisions stay scoped through dashboard, editing, sharing, revocation and history", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { base, contexts, weddingId, close } = await weddingBrowser(
+        browser,
+        config.connectionString,
+        client,
+        schemaName,
+      );
+      try {
+        const [owner, partner, helper, , foreign] = contexts;
+        const page = await owner.newPage();
+        const root = "/weddings/" + weddingId,
+          api = "/api/v1" + root + "/decisions";
+        const headers = { origin: base };
+        await page.goto(root + "/dashboard");
+        await expect(
+          page.getByText("No decisions need attention"),
+        ).toBeVisible();
+        await page.getByRole("link", { name: "All decisions" }).press("Enter");
+        await expect(page.getByText("No decisions yet")).toBeVisible();
+        const guest = await owner.request.post("/api/v1" + root + "/guests", {
+          headers,
+          data: {
+            name: "The Jacobs family",
+            requestId: randomUUID(),
+            adults: 2,
+            children: 1,
+            confirmed: false,
+          },
+        });
+        expect(guest.status()).toBe(201);
+        await page.getByRole("link", { name: "Add decision" }).press("Enter");
+        const save = page.getByRole("button", { name: "Save decision" });
+        await save.click();
+        await expect(page.getByLabel("Title")).toBeFocused();
+        const title = "Choose the ceremony location";
+        await page.getByLabel("Title").fill(title);
+        await page.getByLabel("Category").selectOption("venue");
+        await page.getByLabel("Options").fill("Garden\nCourtyard");
+        await page.getByLabel("Due date").fill("2028-03-01");
+        await page.getByLabel("Status").selectOption("deferred");
+        await expect(page.getByLabel("Follow-up date")).toHaveValue("");
+        await page.getByLabel("Follow-up date").fill("2028-02-29");
+        await page.getByRole("button", { name: "Choose guest group" }).click();
+        await page
+          .getByRole("combobox", { name: "Guest group" })
+          .selectOption({ label: "The Jacobs family" });
+        await save.click();
+        await expect(page.getByRole("heading", { name: title })).toBeVisible();
+        const detail = new URL(page.url()).pathname;
+        const id = detail.split("/").at(-1);
+        const detailApi = api + "/" + id + "/detail";
+        expect(
+          (
+            await owner.request.get(detailApi, {
+              headers: { "x-vowora-decision-session": "another-session" },
+            })
+          ).status(),
+        ).toBe(403);
+        expect((await foreign.request.get(api + "/attention")).status()).toBe(
+          403,
+        );
+        expect((await helper.request.get(detailApi)).status()).toBe(403);
+        const visitor = await helper.newPage();
+        await visitor.goto(detail);
+        await expect(
+          visitor.getByText("This item is unavailable"),
+        ).toBeVisible();
+        await expect(visitor.getByText(title)).toHaveCount(0);
+        const dialog = page.getByRole("dialog");
+        await page
+          .getByRole("button", { name: "Share · Fixture helper", exact: true })
+          .click();
+        await dialog.getByRole("button", { name: "Share" }).click();
+        await expect(
+          page.getByRole("button", { name: "Remove access · Fixture helper" }),
+        ).toBeVisible();
+        await visitor.goto(root + "/dashboard?locale=fr");
+        const review = visitor.getByRole("link", {
+          name: /Choose the ceremony/,
+        });
+        await expect(review).toContainText("Reportée");
+        await expect(review).toContainText("Lieu");
+        await expect(review.locator("time")).toHaveAttribute(
+          "datetime",
+          "2028-02-29",
+        );
+        await review.press("Enter");
+        await expect(visitor).toHaveURL(base + detail + "?locale=fr");
+        await expect(
+          visitor.getByRole("heading", { name: title }),
+        ).toBeVisible();
+        await expect(visitor.getByText("The Jacobs family")).toHaveCount(0);
+        await expect(
+          visitor.getByRole("link", { name: "Modifier la décision" }),
+        ).toHaveCount(0);
+        await page
+          .getByRole("button", { name: "Remove access · Fixture helper" })
+          .click();
+        await dialog.getByRole("button", { name: "Remove access" }).click();
+        await expect(
+          page.getByRole("button", {
+            name: "Share · Fixture helper",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await visitor.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(visitor.getByText(title)).toHaveCount(0);
+        await expect(visitor.getByRole("alert")).toBeVisible();
+        expect(
+          (await (await helper.request.get(api + "/attention")).json()).data,
+        ).toEqual([]);
+        await page
+          .getByRole("link", { name: "The Jacobs family" })
+          .first()
+          .click();
+        await expect(
+          dialog.getByRole("heading", { name: "The Jacobs family" }),
+        ).toBeVisible();
+        for (const data of [
+          {
+            title: "Confirm the catering budget",
+            categoryId: "budget",
+            dueDate: "2028-04-04",
+          },
+          { title: "Choose the welcome music" },
+          { title: "Reserve a second venue", status: "cancelled" },
+        ]) {
+          expect(
+            (
+              await owner.request.post(api, {
+                headers,
+                data: { ...data, requestId: randomUUID() },
+              })
+            ).status(),
+          ).toBe(201);
+        }
+        await page.goto(root + "/decisions");
+        await expect(page.locator(".decision-entries strong")).toHaveText([
+          title,
+          "Confirm the catering budget",
+          "Choose the welcome music",
+          "Reserve a second venue",
+        ]);
+        await expect(page.getByRole("searchbox")).toHaveCount(0);
+        expect((await new AxeBuilder({ page }).analyze()).violations).toEqual(
+          [],
+        );
+        await page.locator(".decision-categories summary").press("Enter");
+        await page.getByRole("button", { name: "Add category" }).click();
+        await dialog.getByLabel("Category").fill("Music");
+        await dialog.getByRole("button", { name: "Add category" }).click();
+        await expect(dialog).toHaveCount(0);
+        await page.locator(".decision-categories summary").press("Enter");
+        await page
+          .getByRole("group", { name: "Music", exact: true })
+          .getByRole("button", { name: "Move to trash" })
+          .click();
+        await expect(dialog).toContainText("Music");
+        await expect(dialog).toContainText(
+          "Decisions losing this category · 0",
+        );
+        await page.keyboard.press("Escape");
+        await expect(dialog).toHaveCount(0);
+        await page.setViewportSize({ width: 320, height: 740 });
+        await page.goto(root + "/decisions?locale=de");
+        await expect(
+          page.getByRole("link", { name: "Entscheidung hinzufügen" }),
+        ).toBeVisible();
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth,
+          ),
+        ).toBe(true);
+        await page.goto(root + "/decisions");
+        await page.setViewportSize({ width: 360, height: 740 });
+        expect(
+          await page.evaluate(
+            () => document.documentElement.scrollWidth <= window.innerWidth,
+          ),
+        ).toBe(true);
+        await page
+          .getByRole("link", { name: /Choose the ceremony/ })
+          .press("Enter");
+        await expect(page.getByRole("heading", { name: title })).toBeVisible();
+        expect((await new AxeBuilder({ page }).analyze()).violations).toEqual(
+          [],
+        );
+        await page.getByRole("link", { name: "Edit decision" }).click();
+        await page.getByLabel("Status").selectOption("decided");
+        await page.getByLabel("Outcome").selectOption("Garden");
+        await page.getByLabel("Rationale").fill("Room for everyone");
+        await save.click();
+        await expect(page.getByRole("heading", { name: title })).toBeVisible();
+        await page.locator(".decision-change summary").first().press("Enter");
+        await expect(page.getByText("Previous values")).toBeVisible();
+        await expect(
+          page.getByRole("heading", { name: "New values" }),
+        ).toBeVisible();
+        expect(
+          (await (await owner.request.get(api + "/attention")).json()).data.map(
+            (v: { title: string }) => v.title,
+          ),
+        ).toEqual(["Confirm the catering budget", "Choose the welcome music"]);
+        await page.getByRole("button", { name: "Reopen decision" }).click();
+        await dialog.getByRole("button", { name: "Reopen decision" }).click();
+        await expect(
+          page.getByRole("button", { name: "Cancel decision" }),
+        ).toBeVisible();
+        await page.getByRole("link", { name: "Edit decision" }).click();
+        await page.getByLabel("Title").fill("Stale title");
+        expect(
+          (
+            await partner.request.patch(api + "/" + id, {
+              headers,
+              data: { expectedVersion: 3, title: "Partner edit" },
+            })
+          ).status(),
+        ).toBe(200);
+        await save.click();
+        await expect(page.getByText(/This has changed/)).toBeVisible();
+        await expect(page.getByLabel("Title")).toHaveValue("Stale title");
+        expect(
+          (await (await owner.request.get(api + "/" + id)).json()).data.title,
+        ).toBe("Partner edit");
       } finally {
         await close();
       }

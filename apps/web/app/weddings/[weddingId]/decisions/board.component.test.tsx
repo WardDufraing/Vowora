@@ -1,0 +1,182 @@
+import "@testing-library/jest-dom/vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import type { DecisionDetail } from "@vowora/contracts";
+import { DecisionBoard, DecisionCard } from "./board";
+import { DecisionEditor } from "./editor";
+
+vi.mock("../../../../components/app-shell", () => ({
+  useWorkspaceNavigationGuard: () => null,
+}));
+afterEach(() => vi.unstubAllGlobals());
+const scope = {
+  weddingId: "019a1f5e-70a0-7000-8000-000000000002",
+  tag: "current",
+  locale: "en",
+} as const;
+const meta = { correlationId: scope.weddingId };
+const summary = {
+  id: "019a1f5e-70a0-7000-8000-000000000003",
+  title: "Private decision",
+  status: "open",
+  categoryId: "venue",
+  categoryName: null,
+  dueDate: "2028-02-29",
+} as const;
+const catalog = {
+  version: "a".repeat(64),
+  items: [
+    { id: "venue", name: null, hidden: false, expiresAt: null, assigned: 1 },
+  ],
+  canManageSuggested: false,
+};
+const item = {
+  id: summary.id,
+  title: summary.title,
+  version: 1,
+  dueDate: null,
+  status: summary.status,
+  categoryId: "venue",
+  reminderDate: null,
+  outcome: null,
+  options: [],
+};
+const response = (data: unknown) => Response.json({ meta, data });
+it("distinguishes a dashboard outage from an empty authorized result and retries without cache", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(response([]));
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionCard scope={scope} />);
+  expect(screen.getByRole("status")).toHaveTextContent("Loading decisions");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load");
+  expect(screen.queryByText("No decisions need attention")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByText("No decisions need attention")).toBeVisible();
+  expect(screen.getByRole("link")).toHaveAttribute(
+    "href",
+    "/weddings/" + scope.weddingId + "/decisions",
+  );
+  expect(fetch).toHaveBeenLastCalledWith(
+    "/api/v1/weddings/" + scope.weddingId + "/decisions/attention",
+    expect.objectContaining({
+      cache: "no-store",
+      headers: { "x-vowora-decision-session": "current" },
+    }),
+  );
+});
+it("drops delayed results after a newer denied read, including on back-forward cache restore", async () => {
+  let late!: (value: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response([summary]))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          late = resolve;
+        }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  const { container } = render(
+    <DecisionCard scope={{ ...scope, locale: "de" }} />,
+  );
+  const review = await screen.findByRole("link", { name: /Private decision/ });
+  expect(review).toHaveAttribute(
+    "href",
+    "/weddings/" + scope.weddingId + "/decisions/" + summary.id + "?locale=de",
+  );
+  expect(review).toHaveTextContent("Veranstaltungsort");
+  fireEvent(window, new Event("focus"));
+  expect(screen.queryByText(summary.title)).toBeNull();
+  fireEvent(window, new PageTransitionEvent("pageshow", { persisted: true }));
+  await waitFor(() => expect(container).toBeEmptyDOMElement());
+  await act(async () => late(response([summary])));
+  expect(container).toBeEmptyDOMElement();
+});
+it("does not present controls to viewers and recovers when a cursor loses its scope", async () => {
+  const data = {
+    catalog,
+    items: [{ ...item, editable: false }],
+    editable: false,
+    creatable: false,
+    canLinkGuests: false,
+    nextCursor: "first",
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(data))
+    .mockResolvedValueOnce(new Response(null, { status: 400 }))
+    .mockResolvedValueOnce(response({ ...data, items: [], nextCursor: null }));
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionBoard scope={scope} create={false} />);
+  expect(await screen.findByText(item.title)).toBeVisible();
+  expect(screen.queryByText("Add decision")).toBeNull();
+  expect(screen.queryByText("Categories")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Next" }));
+  expect(await screen.findByText("No decisions yet")).toBeVisible();
+  expect(fetch.mock.calls.map((call) => call[0].split("?")[1])).toEqual([
+    undefined,
+    "cursor=first",
+    undefined,
+  ]);
+});
+it("preserves a previously invisible guest link on unrelated edits and redacts it again on access loss", async () => {
+  const group = {
+    id: "019a1f5e-70a0-7000-8000-000000000004",
+    name: "Private guest",
+  };
+  const detail: DecisionDetail = {
+    item,
+    catalog,
+    editable: true,
+    shares: null,
+    linkedGroups: [],
+    history: { items: [], nextCursor: null },
+  };
+  const fetch = vi.fn().mockResolvedValue(new Response(null, { status: 409 }));
+  vi.stubGlobal("fetch", fetch);
+  const renderEditor = (canLink: boolean) => (
+    <DecisionEditor
+      scope={scope}
+      catalog={catalog}
+      deny={vi.fn()}
+      detail={
+        canLink
+          ? {
+              ...detail,
+              item: { ...item, guestGroupId: group.id },
+              linkedGroups: [group],
+            }
+          : detail
+      }
+      canLink={canLink}
+    />
+  );
+  const { rerender } = render(renderEditor(false));
+  fireEvent.change(screen.getByRole("textbox", { name: "Title" }), {
+    target: { value: "Edit" },
+  });
+  rerender(renderEditor(true));
+  expect(screen.getByText(group.name)).toBeVisible();
+  fireEvent.click(screen.getByRole("button", { name: "Save decision" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This has changed",
+  );
+  const patch = JSON.parse(fetch.mock.calls[0]![1].body);
+  expect(patch).toMatchObject({ title: "Edit", expectedVersion: 1 });
+  expect(patch).not.toHaveProperty("guestGroupId");
+  rerender(renderEditor(false));
+  expect(screen.queryByText(group.name)).toBeNull();
+  expect(
+    screen.queryByRole("button", { name: "Choose guest group" }),
+  ).toBeNull();
+  expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Edit");
+});
