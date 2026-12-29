@@ -168,15 +168,12 @@ export function DecisionRecord({
       {actionFeedback}
       <Values scope={scope} detail={data} fields={item} />
       <RecordControls
-        key={[
+        key={JSON.stringify([
+          item.id,
           item.version,
           data.editable,
-          data.shares?.members
-            .map((m) =>
-              [m.actorId, m.version, m.access, m.sharedAccess].join(":"),
-            )
-            .join("|") ?? "unavailable",
-        ].join("-")}
+          data.shares,
+        ])}
         scope={scope}
         detail={data}
         deny={deny}

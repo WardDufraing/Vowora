@@ -176,6 +176,32 @@ function useCommand({ scope, reload, deny }: Props) {
   return { show, dialog };
 }
 
+type ShareMember = NonNullable<DecisionDetail["shares"]>["members"][number];
+
+function sharingRecipients(members: ShareMember[]) {
+  // Match names as rendered, including whitespace collapsed by the browser.
+  const key = (name: string) =>
+    name.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
+  const groups = new Map<string, string[]>();
+  for (const { name, actorId } of members) {
+    const group = groups.get(key(name));
+    if (group) group.push(actorId);
+    else groups.set(key(name), [actorId]);
+  }
+  return members.map((member) => {
+    const { name, actorId } = member;
+    const group = groups.get(key(name))!;
+    if (group.length === 1) return { member, label: name };
+    // Extend the suffix when the last eight characters are not unique.
+    let width = 8;
+    while (
+      group.some((id) => id !== actorId && id.endsWith(actorId.slice(-width)))
+    )
+      width += 4;
+    return { member, label: name + " · #" + actorId.slice(-width) };
+  });
+}
+
 export function RecordControls(props: Props & { detail: DecisionDetail }) {
   const {
     scope,
@@ -213,10 +239,10 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
           <h2>{l.shareTitle}</h2>
           <p>{l.shareInfo}</p>
           <ul>
-            {shares.members.map((member) => (
+            {sharingRecipients(shares.members).map(({ member, label }) => (
               <li className="decision-control" key={member.actorId}>
                 <span>
-                  <strong>{member.name}</strong> · {access(member.access)}
+                  <strong>{label}</strong> · {access(member.access)}
                   {member.shared && " · " + l.shared}
                 </span>
                 {(member.shared || member.sharedAccess !== "none") && (
@@ -227,7 +253,7 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
                         path: path + "/shares",
                         title: member.shared ? l.unshare : l.share,
                         description: [
-                          member.name,
+                          label,
                           item.title,
                           access(member.access) +
                             " → " +
@@ -249,7 +275,7 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
                       })
                     }
                   >
-                    {member.shared ? l.unshare : l.share} · {member.name}
+                    {member.shared ? l.unshare : l.share} · {label}
                   </button>
                 )}
               </li>
@@ -265,16 +291,10 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
 type Suggested = (typeof suggestedDecisionCategories)[number];
 const suggested = (id: string): id is Suggested =>
   suggestedDecisionCategories.some((value) => value === id);
-export function CategoryManager(
-  props: Props & { catalog: Catalog; checking: boolean },
-) {
-  const {
-      scope: { locale },
-      catalog,
-    } = props,
-    l = decisionMessages[locale];
+type CategoryProps = Props & { catalog: Catalog; checking: boolean };
+
+function useCategoryCommand(props: CategoryProps) {
   const { show, dialog } = useCommand(props);
-  const ids = catalog.items.map((item) => item.id).filter(suggested);
   function manage(
     title: string,
     description: string,
@@ -289,11 +309,68 @@ export function CategoryManager(
       destructive,
       ...(name !== undefined ? { name } : {}),
       body: (value) => ({
-        expectedVersion: catalog.version,
+        expectedVersion: props.catalog.version,
         change: action(value),
       }),
     });
   }
+  return { manage, dialog: !props.checking && dialog };
+}
+
+// Keep the confirmation separate from draft state. Revoking a share can
+// change the visible assignment count without changing the catalog version.
+function TrashCategory(
+  props: CategoryProps & {
+    id: string;
+    label: string;
+    assigned: number;
+  },
+) {
+  const {
+    scope: { locale },
+    id,
+    label,
+    assigned,
+  } = props;
+  const l = decisionMessages[locale];
+  const { manage, dialog } = useCategoryCommand(props);
+  return (
+    <>
+      <button
+        onClick={() =>
+          manage(
+            l.trash,
+            label +
+              " · " +
+              l.trashInfo +
+              " · " +
+              new Intl.NumberFormat(locale).format(assigned),
+            () => ({
+              action: "trash",
+              id,
+              confirmName: label,
+              confirmCount: assigned,
+            }),
+            undefined,
+            true,
+          )
+        }
+      >
+        {l.trash}
+      </button>
+      {dialog}
+    </>
+  );
+}
+
+export function CategoryManager(props: CategoryProps) {
+  const {
+    scope: { locale },
+    catalog,
+  } = props;
+  const l = decisionMessages[locale];
+  const { manage, dialog } = useCategoryCommand(props);
+  const ids = catalog.items.map((item) => item.id).filter(suggested);
   return (
     <details hidden={props.checking} className="decision-categories">
       <summary>{l.categories}</summary>
@@ -402,28 +479,18 @@ export function CategoryManager(
                         </button>
                       </>
                     ) : (
-                      <button
-                        onClick={() =>
-                          manage(
-                            l.trash,
-                            label +
-                              " · " +
-                              l.trashInfo +
-                              " · " +
-                              new Intl.NumberFormat(locale).format(assigned),
-                            () => ({
-                              action: "trash",
-                              id,
-                              confirmName: label,
-                              confirmCount: assigned,
-                            }),
-                            undefined,
-                            true,
-                          )
-                        }
-                      >
-                        {l.trash}
-                      </button>
+                      <TrashCategory
+                        key={JSON.stringify([
+                          catalog.version,
+                          id,
+                          label,
+                          assigned,
+                        ])}
+                        {...props}
+                        id={id}
+                        label={label}
+                        assigned={assigned}
+                      />
                     )}
                   </>
                 )}
@@ -432,7 +499,7 @@ export function CategoryManager(
           );
         })}
       </ul>
-      {!props.checking && dialog}
+      {dialog}
     </details>
   );
 }

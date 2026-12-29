@@ -9,6 +9,7 @@ import {
 import { afterEach, expect, it, vi } from "vitest";
 import type { DecisionDetail } from "@vowora/contracts";
 import { DecisionBoard, DecisionCard } from "./board";
+import { DecisionRecord } from "./record";
 import { DecisionEditor } from "./editor";
 
 const guard = vi.hoisted(() => ({
@@ -303,4 +304,69 @@ it("retains a category draft across failed revalidation but discards it on denia
   );
   expect(screen.queryByDisplayValue("Private draft")).toBeNull();
   expect(screen.queryByText("Categories")).toBeNull();
+});
+
+it("extends colliding member identifiers when names and short suffixes match", async () => {
+  const members = ["1234", "5678"].map((prefix) => ({
+    actorId: "019a1f5e-70a0-7000-8000-" + prefix + "abcdef12",
+    name: "Alex Doe",
+    access: "none",
+    sharedAccess: "view",
+    version: 0,
+    shared: false,
+  }));
+  vi.stubGlobal(
+    "fetch",
+    vi.fn().mockResolvedValueOnce(
+      response({
+        item,
+        catalog,
+        editable: true,
+        shares: { members },
+        linkedGroups: [],
+        history: { items: [], nextCursor: null },
+      }),
+    ),
+  );
+  render(<DecisionRecord scope={scope} id={item.id} editing={false} />);
+  for (const member of members) {
+    const label = "Alex Doe · #" + member.actorId.slice(-12);
+    expect(
+      await screen.findByRole("button", { name: "Share · " + label }),
+    ).toBeVisible();
+  }
+});
+
+it("invalidates trash on catalog or target changes while retaining a separate draft", async () => {
+  const category = { ...catalog.items[0], id: scope.weddingId, name: "Music" };
+  const page = (version: string, id: string = category.id) =>
+    response({
+      ...creation,
+      catalog: { ...catalog, version, items: [{ ...category, id }] },
+    });
+  const changed = "b".repeat(64);
+  vi.stubGlobal(
+    "fetch",
+    vi
+      .fn()
+      .mockResolvedValueOnce(page(catalog.version))
+      .mockResolvedValueOnce(page(changed))
+      .mockResolvedValueOnce(page(changed, item.id))
+      .mockResolvedValueOnce(page(catalog.version)),
+  );
+  render(<DecisionBoard scope={scope} create={false} />);
+  fireEvent.click(await screen.findByText("Categories"));
+  for (let i = 0; i < 2; i++) {
+    fireEvent.click(screen.getByRole("button", { name: "Move to trash" }));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("Music");
+    fireEvent(window, new Event("focus"));
+    await screen.findByText("No decisions yet");
+    expect(screen.queryByRole("dialog")).toBeNull();
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Add category" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Category" }), {
+    target: { value: "Transport" },
+  });
+  fireEvent(window, new Event("focus"));
+  expect(await screen.findByDisplayValue("Transport")).toBeVisible();
 });

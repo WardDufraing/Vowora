@@ -551,6 +551,93 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
     },
   );
 });
+test("same-name helpers stay distinct in sharing controls and stale confirmations close", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { base, contexts, weddingId, identities, close } =
+        await weddingBrowser(
+          browser,
+          config.connectionString,
+          client,
+          schemaName,
+        );
+      try {
+        const [owner, , helper, , , other] = contexts;
+        const path = "/weddings/" + weddingId + "/decisions";
+        const created = await owner.request.post("/api/v1" + path, {
+          headers: { origin: base },
+          data: { title: "Private choice", requestId: randomUUID() },
+        });
+        const { id } = (await created.json()).data;
+        const api = "/api/v1" + path + "/" + id;
+        const rename = (name: string) =>
+          client.query("UPDATE auth_user SET name=$1 WHERE id=$2", [
+            name,
+            identities[5].id,
+          ]);
+        await rename("Fixture helper");
+        const page = await owner.newPage();
+        await page.clock.install();
+        await page.goto(path + "/" + id);
+        const dialog = page.getByRole("dialog");
+        const label = (index: number) =>
+          "Fixture helper · #" + identities[index].id.slice(-8);
+        for (const index of [2, 5]) {
+          const name = label(index);
+          const row = page.getByRole("listitem").filter({
+            has: page.getByText(name, { exact: true }),
+          });
+          await expect(row).toContainText(name + " · None");
+          await row
+            .getByRole("button", { name: "Share · " + name, exact: true })
+            .click();
+          await expect(dialog).toContainText(name + " · Private choice");
+          await page.keyboard.press("Escape");
+        }
+        await page
+          .getByRole("button", { name: "Share · " + label(2), exact: true })
+          .click();
+        await dialog.getByRole("button", { name: "Share" }).click();
+        await page
+          .getByRole("button", { name: "Remove access · " + label(2) })
+          .click();
+        await expect(dialog).toContainText(label(2) + " · Private choice");
+        expect((await helper.request.get(api)).status()).toBe(200);
+        expect((await other.request.get(api)).status()).toBe(403);
+
+        // A background read can change the label without changing a grant.
+        await rename("Different helper");
+        await page.clock.fastForward(30_001);
+        await expect(dialog).toHaveCount(0);
+        await expect(
+          page.getByRole("button", {
+            name: "Remove access · Fixture helper",
+            exact: true,
+          }),
+        ).toBeVisible();
+        await expect(
+          page.getByText("Different helper", { exact: true }),
+        ).toBeVisible();
+        expect(await page.content()).not.toContain("@contact.example.test");
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+
 test("share confirmations reject changed grants and linked guests distinguish item and wedding denials", async ({
   browser,
 }) => {
@@ -873,6 +960,36 @@ test("scoped action denials recheck board and detail access without revealing hi
           categoryId,
           requestId: randomUUID(),
         });
+        const dialog = page.getByRole("dialog");
+        const hiddenShare = "/" + hidden.id + "/shares";
+        await setup(hiddenShare, {
+          actorId: identities[2].id,
+          expectedVersion: 0,
+          shared: true,
+        });
+        await page.goto(path);
+        await page.locator(".decision-categories summary").click();
+        const trash = page
+          .getByRole("group", { name, exact: true })
+          .getByRole("button", { name: "Move to trash" });
+        await trash.click();
+        await expect(dialog).toContainText(
+          "Decisions losing this category · 1",
+        );
+        await setup(hiddenShare, {
+          actorId: identities[2].id,
+          expectedVersion: 1,
+          shared: false,
+        });
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(page.getByText("No decisions yet")).toBeVisible();
+        await expect(dialog).toHaveCount(0);
+        await trash.click();
+        await expect(dialog).toContainText(
+          "Decisions losing this category · 0",
+        );
+        await page.keyboard.press("Escape");
+
         const visible = await setup("", {
           title: "Shared decision",
           requestId: randomUUID(),
@@ -882,7 +999,6 @@ test("scoped action denials recheck board and detail access without revealing hi
           expectedVersion: 0,
           shared: true,
         });
-        const dialog = page.getByRole("dialog");
         const denied = page.getByRole("alert").filter({
           hasText: "You don’t have permission to make this change.",
         });
