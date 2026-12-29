@@ -127,6 +127,13 @@
       "when": 1798393556887,
       "tag": "0017_guest_labels",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1798490617104,
+      "tag": "0018_wedding_decisions",
+      "breakpoints": true
     }
   ]
 }

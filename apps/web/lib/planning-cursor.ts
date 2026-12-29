@@ -135,7 +135,7 @@ export function decodeTimelineCursor(
 
 // Alphabetical guest pagination uses a server-resolved, versioned anchor.
 // Bind the actor, wedding and limit into the signature instead of the URL.
-const guestPage = z.strictObject({
+const anchorPage = z.strictObject({
   scope: z.string().min(1).max(256),
   id: z.uuidv7(),
   version: z.int32().positive(),
@@ -161,8 +161,34 @@ export function guestCursors(
         payload,
       ]),
     );
+  return signedAnchor(sign);
+}
+
+export function decisionCursors(
+  secret: string,
+  actorId: string,
+  weddingId: string,
+  limit: number,
+  historyId?: string,
+) {
+  return signedAnchor((payload) =>
+    signature(
+      secret,
+      JSON.stringify([
+        "decisions:status,day,id:v1",
+        actorId,
+        weddingId,
+        limit,
+        historyId,
+        payload,
+      ]),
+    ),
+  );
+}
+
+function signedAnchor(sign: (payload: string) => Buffer) {
   return {
-    encode(page: z.infer<typeof guestPage>) {
+    encode(page: z.infer<typeof anchorPage>) {
       const payload = Buffer.from(JSON.stringify(page)).toString("base64url");
       return payload + "." + sign(payload).toString("base64url");
     },
@@ -176,7 +202,7 @@ export function guestCursors(
         !timingSafeEqual(actual, expected)
       )
         throw new PlanningCursorError();
-      return guestPage.parse(
+      return anchorPage.parse(
         JSON.parse(Buffer.from(payload, "base64url").toString("utf8")),
       );
     },

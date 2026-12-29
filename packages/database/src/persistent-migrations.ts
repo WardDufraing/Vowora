@@ -56,6 +56,23 @@ const planningInteractionTables = [
   "planning_task_collaborators",
   "planning_task_dependencies",
 ] as const;
+const decisionColumns: Record<string, string[]> = {
+  decision_shares: ["version", "shared"],
+  decisions: [
+    "title",
+    "status",
+    "due_date",
+    "reminder_date",
+    "options",
+    "outcome",
+    "category_id",
+    "restorable_category_id",
+    "guest_group_id",
+    "version",
+  ],
+  decision_categories: ["name", "hidden", "position", "expires_at", "version"],
+  decision_history: [],
+};
 const guestMutableColumns = [
   "details",
   "name",
@@ -79,6 +96,10 @@ const contactMutableColumns = [
 ] as const;
 const allApplicationTables = [
   "schema_metadata",
+  "decisions",
+  "decision_categories",
+  "decision_history",
+  "decision_shares",
   "guest_groups",
   "guest_activity",
   "guest_catalogs",
@@ -181,6 +202,12 @@ function expectedTablePrivileges(schemaName: string, tableName: string) {
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT", "DELETE"]);
+  if (Object.hasOwn(decisionColumns, tableName))
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(tableName === "decision_categories" ? ["DELETE"] : []),
+    ]);
   if (
     tableName === "guest_groups" ||
     tableName === "guest_activity" ||
@@ -347,6 +374,12 @@ function expectedColumnPrivileges(
     return new Set(["SELECT"]);
   if (tableName === "contact_appointments")
     return new Set(["SELECT", "INSERT"]);
+  if (Object.hasOwn(decisionColumns, tableName))
+    return new Set([
+      "SELECT",
+      "INSERT",
+      ...(decisionColumns[tableName]!.includes(columnName) ? ["UPDATE"] : []),
+    ]);
   if (tableName === "guest_catalogs")
     return new Set([
       "SELECT",
@@ -675,6 +708,18 @@ async function reconcileRuntimeGrants(
     await client.query(
       `GRANT SELECT, INSERT, DELETE ON TABLE "contact_appointments" TO ${role}`,
     );
+    await client.query(
+      `GRANT SELECT, INSERT ON TABLE "decisions","decision_categories","decision_history","decision_shares" TO ${role}`,
+    );
+    await client.query(
+      `GRANT DELETE ON TABLE "decision_categories" TO ${role}`,
+    );
+    for (const [table, columns] of Object.entries(decisionColumns)) {
+      if (columns.length)
+        await client.query(
+          `GRANT UPDATE (${columns.map(quoteIdentifier).join(", ")}) ON TABLE ${quoteIdentifier(table)} TO ${role}`,
+        );
+    }
     await client.query(
       `GRANT UPDATE ("version","labels","planner_management") ON TABLE "guest_catalogs" TO ${role}`,
     );
@@ -1206,7 +1251,7 @@ async function verifyRuntimeGrants(
   if (defaultPrivileges.rows[0]?.exposed) {
     throw new PersistentMigrationError("runtime default privileges mismatch");
   }
-  if (allApplicationTables.length !== 38) {
+  if (allApplicationTables.length !== 42) {
     throw new PersistentMigrationError("runtime grant manifest mismatch");
   }
 }

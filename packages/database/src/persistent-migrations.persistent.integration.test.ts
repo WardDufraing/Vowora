@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
 
 import pg from "pg";
+import { authorizeWeddingServerOperation } from "@vowora/domain";
+import { createTestDatabase } from "./migrations.js";
+import { createUuidV7 } from "./uuid.js";
+import { DecisionAuthorizationState } from "./decision-access.js";
+import { createDecision, updateDecision } from "./decisions.js";
+import { decisionShares } from "./decision-shares.js";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { parsePersistentMigrationConfig } from "./persistent-migration-config.js";
@@ -181,7 +187,7 @@ describe("persistent migration workflow", () => {
       const journal = await admin.query(
         'SELECT hash FROM "drizzle"."__drizzle_migrations"',
       );
-      expect(journal.rowCount).toBe(18);
+      expect(journal.rowCount).toBe(19);
       const archiveGuard = await admin.query<{
         function_owner: string;
         is_security_definer: boolean;
@@ -312,6 +318,90 @@ describe("persistent migration workflow", () => {
         await expect(runtime.query(sql, [groupId])).rejects.toMatchObject({
           code: "42501",
         });
+      const decisionId = randomUUID();
+      await runtime.query(
+        "INSERT INTO decision_categories (wedding_id,id,position) VALUES ($1,'venue',0)",
+        [weddingId],
+      );
+      await runtime.query(
+        `INSERT INTO decisions (id,wedding_id,creator_actor_id,request_id,request_fingerprint,title,status,options,category_id,guest_group_id)
+        VALUES ($1,$2,$3,$4,$5,'Synthetic','open','[]','venue',$6)`,
+        [decisionId, weddingId, userId, randomUUID(), "a".repeat(64), groupId],
+      );
+      await runtime.query(
+        `INSERT INTO decision_history (wedding_id,decision_id,actor_id,version,occurred_at,actor_had_view,current) VALUES ($1,$2,$3,1,now(),true,'{"status":"open"}')`,
+        [weddingId, decisionId, userId],
+      );
+      await runtime.query(
+        "UPDATE decisions SET status='deferred',version=2 WHERE id=$1",
+        [decisionId],
+      );
+      await expect(
+        runtime.query("UPDATE decisions SET status='decided' WHERE id=$1", [
+          decisionId,
+        ]),
+      ).rejects.toMatchObject({ code: "23514" });
+      for (const sql of [
+        "UPDATE decision_shares SET actor_id=actor_id WHERE wedding_id=$1",
+        "DELETE FROM decision_shares WHERE wedding_id=$1",
+        "UPDATE decision_categories SET wedding_id=wedding_id WHERE wedding_id=$1",
+        "UPDATE decisions SET creator_actor_id=creator_actor_id WHERE wedding_id=$1",
+        "UPDATE decisions SET request_fingerprint='x' WHERE wedding_id=$1",
+        "DELETE FROM decisions WHERE wedding_id=$1",
+        "UPDATE decision_history SET current='{}' WHERE wedding_id=$1",
+        "DELETE FROM decision_history WHERE wedding_id=$1",
+      ])
+        await expect(runtime.query(sql, [weddingId])).rejects.toMatchObject({
+          code: "42501",
+        });
+      // Exercise the runtime role's actual scoped writes and invalidation,
+      // including ON CONFLICT UPDATE, without granting membership mutation.
+      const helperId = createUuidV7();
+      await runtime.query(
+        `INSERT INTO auth_user (id,name,email,email_verified,created_at,updated_at)
+       VALUES ($1,'Helper','decision-helper@example.invalid',false,now(),now())`,
+        [helperId],
+      );
+      await runtime.query(
+        `INSERT INTO wedding_memberships(id,wedding_id,actor_id,role,permission_overrides)
+        VALUES ($1,$2,$3,'helper','[{"area":"decisions","action":"edit","scope":"explicitly_shared","effect":"allow"}]')`,
+        [createUuidV7(), weddingId, helperId],
+      );
+      const db = createTestDatabase(runtime);
+      const authorize = (actorId: string, id?: string) =>
+        authorizeWeddingServerOperation(
+          { actorId },
+          {
+            action: "edit",
+            weddingId,
+            correlationId: randomUUID(),
+            ...(id
+              ? { resource: "existing", recordId: id }
+              : { resource: "new", area: "decisions" }),
+          },
+          new DecisionAuthorizationState(db, weddingId),
+        );
+      const created = await createDecision(db, await authorize(userId), {
+        requestId: randomUUID(),
+        title: "Runtime role",
+      });
+      const share = async (shared: boolean, expectedVersion: number) =>
+        decisionShares(db, await authorize(userId, created.id), created.id, {
+          actorId: helperId,
+          shared,
+          expectedVersion,
+        });
+      await share(true, 0);
+      expect(
+        await updateDecision(
+          db,
+          await authorize(helperId, created.id),
+          created.id,
+          { expectedVersion: 1, status: "deferred" },
+        ),
+      ).toMatchObject({ version: 2 });
+      await share(false, 1);
+      await expect(authorize(helperId, created.id)).rejects.toThrow();
       const contactId = "019a27f0-67b7-7000-8000-000000000050";
       await runtime.query(
         `INSERT INTO wedding_contacts (id,wedding_id,creator_actor_id,request_id,request_fingerprint,name,types,methods,visibility)

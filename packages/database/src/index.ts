@@ -182,3 +182,16 @@ export {
   createGuestGroup,
   updateGuestGroup,
 } from "./guests.js";
+export {
+  DecisionAuthorizationState,
+  DecisionError,
+} from "./decision-access.js";
+export { manageDecisionCategories } from "./decision-categories.js";
+export {
+  createDecision,
+  updateDecision,
+  listDecisions,
+  readDecision,
+  readDecisionHistory,
+} from "./decisions.js";
+export { decisionShares } from "./decision-shares.js";

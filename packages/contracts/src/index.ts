@@ -1,4 +1,16 @@
 import {
+  decisionSharesSchema,
+  decisionShareCommandSchema,
+  createDecisionSchema,
+  updateDecisionSchema,
+  decisionSchema,
+  decisionPageSchema,
+  decisionHistorySchema,
+  decisionCategoryCommandSchema,
+  decisionCatalogSchema,
+} from "./decisions.js";
+export * from "./decisions.js";
+import {
   guestCollectionSchema,
   guestFilterSchema,
   guestExportSchema,
@@ -811,6 +823,30 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const decisionSharesResponseSchema = z.strictObject({
+  data: decisionSharesSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionCreatedResponseSchema = z.strictObject({
+  data: z.union([decisionSchema, z.strictObject({ id: z.uuidv7() })]),
+  meta: responseMetadataSchema,
+});
+export const decisionResponseSchema = z.strictObject({
+  data: decisionSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionPageResponseSchema = z.strictObject({
+  data: decisionPageSchema,
+  meta: responseMetadataSchema,
+});
+export const decisionHistoryResponseSchema = z.strictObject({
+  data: decisionHistorySchema,
+  meta: responseMetadataSchema,
+});
+export const decisionCatalogResponseSchema = z.strictObject({
+  data: decisionCatalogSchema,
+  meta: responseMetadataSchema,
+});
 export const guestLabelResponseSchema = z.strictObject({
   data: guestLabelResultSchema,
   meta: responseMetadataSchema,
@@ -852,6 +888,52 @@ const problemResponse = (description: string) => ({
   },
 });
 
+const decisionPaths = ["weddingId", "decisionId"].map((name) => ({
+  name,
+  in: "path",
+  required: true,
+  schema: { type: "string", format: "uuid" },
+}));
+const decisionPagination = [
+  {
+    name: "limit",
+    in: "query",
+    schema: { type: "integer", minimum: 1, maximum: 100, default: 25 },
+  },
+  {
+    name: "cursor",
+    in: "query",
+    schema: { type: "string", minLength: 1, maxLength: 2048 },
+  },
+];
+function decisionOperation(
+  operationId: string,
+  response: string,
+  description: string,
+  input?: string,
+) {
+  const content = (name: string) => ({
+    "application/json": { schema: { $ref: "#/components/schemas/" + name } },
+  });
+  return {
+    operationId,
+    description,
+    ...(input
+      ? { requestBody: { required: true, content: content(input) } }
+      : {}),
+    responses: {
+      "400": problemResponse("Invalid decision fields or cursor."),
+      "401": problemResponse("Authentication required."),
+      "403": problemResponse("Decisions unavailable."),
+      "409": problemResponse("Decision, category or confirmation changed."),
+      "503": problemResponse("Decisions temporarily unavailable."),
+      [operationId === "createDecision" ? "201" : "200"]: {
+        description: "Decision result.",
+        content: content(response),
+      },
+    },
+  };
+}
 const guestErrors = {
   "400": problemResponse("Invalid guest group or pagination."),
   "401": problemResponse("Authentication required."),
@@ -2524,6 +2606,86 @@ export const openApiDocument = {
         },
       },
     },
+    "/api/v1/weddings/{weddingId}/decisions": {
+      parameters: decisionPaths.slice(0, 1),
+      get: {
+        ...decisionOperation(
+          "listDecisions",
+          "DecisionPageResponse",
+          "Open and Deferred by due date, then Decided and Cancelled. Includes current category names, counts and catalog version.",
+        ),
+        parameters: decisionPagination,
+      },
+      post: decisionOperation(
+        "createDecision",
+        "DecisionCreatedResponse",
+        "Create a couple-owned decision. Scoped creators receive only the ID. Guest group links require current Guests View.",
+        "CreateDecision",
+      ),
+    },
+    "/api/v1/weddings/{weddingId}/decisions/categories": {
+      parameters: decisionPaths.slice(0, 1),
+      post: decisionOperation(
+        "manageDecisionCategories",
+        "DecisionCatalogResponse",
+        "Confirm the current category name and number of affected decisions before moving a custom category to trash.",
+        "DecisionCategoryCommand",
+      ),
+    },
+    "/api/v1/weddings/{weddingId}/decisions/{decisionId}": {
+      parameters: decisionPaths,
+      get: decisionOperation(
+        "readDecision",
+        "DecisionResponse",
+        "Read the current decision.",
+      ),
+      patch: decisionOperation(
+        "updateDecision",
+        "DecisionResponse",
+        "For Deferred, dueDate replaces the original date with the optional follow-up date. Reopen Decided to Open before another transition. A Decided outcome is a current option or custom value.",
+        "UpdateDecision",
+      ),
+      delete: {
+        ...decisionOperation(
+          "cancelDecision",
+          "DecisionResponse",
+          "Cancel a decision and its pending reminder, preserving the record and history. Supply the quoted current version.",
+        ),
+        parameters: [
+          {
+            name: "If-Match",
+            in: "header",
+            required: true,
+            schema: { type: "string", pattern: '^"[1-9][0-9]*"$' },
+          },
+        ],
+      },
+    },
+    "/api/v1/weddings/{weddingId}/decisions/{decisionId}/shares": {
+      parameters: decisionPaths,
+      get: decisionOperation(
+        "readDecisionShares",
+        "DecisionSharesResponse",
+        "Show members and effective record permissions to authorized decision-makers.",
+      ),
+      post: decisionOperation(
+        "changeDecisionShare",
+        "DecisionSharesResponse",
+        "Share or unshare this decision within current area permissions.",
+        "DecisionShareCommand",
+      ),
+    },
+    "/api/v1/weddings/{weddingId}/decisions/{decisionId}/history": {
+      parameters: decisionPaths,
+      get: {
+        ...decisionOperation(
+          "readDecisionHistory",
+          "DecisionHistoryResponse",
+          "Changes visible to current decision viewers, newest first.",
+        ),
+        parameters: decisionPagination,
+      },
+    },
     "/api/v1/weddings/{weddingId}/guests": {
       parameters: [
         {
@@ -3152,6 +3314,20 @@ export const openApiDocument = {
           meta: responseMetadataSchema,
         }),
       ),
+      DecisionCreatedResponse: z.toJSONSchema(decisionCreatedResponseSchema),
+      DecisionSharesResponse: z.toJSONSchema(decisionSharesResponseSchema),
+      DecisionShareCommand: z.toJSONSchema(decisionShareCommandSchema, {
+        io: "input",
+      }),
+      CreateDecision: z.toJSONSchema(createDecisionSchema, { io: "input" }),
+      UpdateDecision: z.toJSONSchema(updateDecisionSchema, { io: "input" }),
+      DecisionCategoryCommand: z.toJSONSchema(decisionCategoryCommandSchema, {
+        io: "input",
+      }),
+      DecisionResponse: z.toJSONSchema(decisionResponseSchema),
+      DecisionPageResponse: z.toJSONSchema(decisionPageResponseSchema),
+      DecisionCatalogResponse: z.toJSONSchema(decisionCatalogResponseSchema),
+      DecisionHistoryResponse: z.toJSONSchema(decisionHistoryResponseSchema),
       GuestLabelCommand: z.toJSONSchema(guestLabelCommandSchema, {
         io: "input",
       }),
