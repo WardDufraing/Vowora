@@ -195,6 +195,10 @@ export async function manageDecisionCategories<HKT extends PgQueryResultHKT>(
     } else if (change.action === "create") {
       const id = createUuidV7();
       await tx.insert(categories).values({ id, weddingId, name: change.name });
+      // Advance the catalog revision on a permanent row. Otherwise deleting
+      // or expiring the new category could revive the pre-create version.
+      // No suggested category fields visible to users change.
+      await update(suggestedDecisionCategories[0], {});
       await emitPlanningEvent(
         call,
         "decision_category.created",

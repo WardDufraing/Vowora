@@ -213,8 +213,10 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
         .orderBy(desc(history.version))
         .limit(limit + 1);
       // Retain attribution when a share or the underlying area access changes.
-      const removed = new Set<string>();
-      const revoked = new Set<string>();
+      const lostAccess = new Map<
+        string,
+        { hadShare: boolean; expired: boolean }
+      >();
       const state = new DatabaseWeddingAuthorizationState(call.session);
       for (const actorId of new Set(
         rows.slice(0, limit).map((row) => row.actorId),
@@ -229,33 +231,35 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
           id,
           actorId,
         );
-        if (!relation) revoked.add(actorId);
-        else if (
-          !loaded ||
-          !permits(
-            parseWeddingMembership(loaded.membership),
-            "view",
-            "decisions",
-            relation,
-          )
-        ) {
-          // A current share proves the actor previously had View, even when
-          // their area access was subsequently removed.
-          if (relation === "explicitly_shared") revoked.add(actorId);
-          else removed.add(actorId);
-        }
+        const actor = loaded && parseWeddingMembership(loaded.membership);
+        if (actor && relation && permits(actor, "view", "decisions", relation))
+          continue;
+        // A retained share (current or revoked) proves earlier View even for
+        // a creator who initially received only a receipt. Explicit removal
+        // takes precedence over a later membership expiry.
+        lostAccess.set(actorId, {
+          hadShare: relation !== "workspace",
+          expired:
+            relation !== null &&
+            actor?.status === "active" &&
+            actor.accessExpiresAt !== null &&
+            Date.parse(actor.accessExpiresAt) <= Date.now(),
+        });
       }
       const items = rows
         .slice(0, limit)
-        .map(({ previous, current, occurredAt, actorHadView, ...row }) => ({
-          ...row,
-          accessRemoved:
-            revoked.has(row.actorId) ||
-            (actorHadView && removed.has(row.actorId)),
-          occurredAt: occurredAt.toISOString(),
-          previous: previous && visible(previous, member),
-          current: visible(current, member),
-        }));
+        .map(({ previous, current, occurredAt, actorHadView, ...row }) => {
+          const loss = lostAccess.get(row.actorId);
+          const hadView = actorHadView || loss?.hadShare;
+          return {
+            ...row,
+            accessRemoved: !!hadView && loss?.expired === false,
+            accessExpired: !!hadView && loss?.expired === true,
+            occurredAt: occurredAt.toISOString(),
+            previous: previous && visible(previous, member),
+            current: visible(current, member),
+          };
+        });
       const last = items.at(-1);
       return {
         items,

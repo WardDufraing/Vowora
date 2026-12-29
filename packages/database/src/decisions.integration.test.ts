@@ -426,6 +426,36 @@ describe("Decision sharing and tenant boundaries", () => {
 });
 
 describe("Decision categories and consistency", () => {
+  it("rejects a stale create after permanent deletion without recreating the category or its events", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { weddingId, actor } = await seed(db);
+      const partner = as(db, weddingId, actor.partner);
+      const initial = (await partner.list()).catalog;
+      const command = { action: "create", name: "Lighting" } as const;
+      const created = await partner.categories(command, initial.version);
+      const id = created.items.at(-1)!.id;
+      await partner.categories({
+        action: "trash",
+        id,
+        confirmName: command.name,
+        confirmCount: 0,
+      });
+      const deleted = await partner.categories({
+        action: "delete",
+        id,
+        confirmName: command.name,
+      });
+      expect(deleted.items).toEqual(initial.items);
+      await expect(
+        partner.categories(command, initial.version),
+      ).rejects.toMatchObject({ reason: "conflict" });
+      expect(deleted.version).not.toBe(initial.version);
+      expect((await partner.list()).catalog).toEqual(deleted);
+      expect(await db.select().from(t.auditEvents)).toHaveLength(3);
+      expect(await db.select().from(t.outboxEvents)).toHaveLength(3);
+    });
+  });
   it("preserves hidden assignments and restores only still-uncategorized decisions after confirmed trash", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);
@@ -960,13 +990,70 @@ describe("Decision scope changes", () => {
         })
         .where(eq(t.weddingMemberships.actorId, actor.helper));
       const { id } = await helper.create();
-      const removed = async () =>
-        (await partner.history(id)).items[0]!.accessRemoved;
-      expect(await removed()).toBe(false);
+      const entry = async () => (await partner.history(id)).items[0]!;
+      const retained = { accessRemoved: false, accessExpired: false };
+      expect(await entry()).toMatchObject(retained);
       await partner.share(id, actor.helper, true);
-      expect(await removed()).toBe(false);
+      expect(await entry()).toMatchObject(retained);
       await partner.share(id, actor.helper, false, 1);
-      expect(await removed()).toBe(true);
+      expect(await entry()).toMatchObject({
+        accessRemoved: true,
+        accessExpired: false,
+      });
+    });
+  });
+  it("distinguishes expired access from unsharing and clears expiry on restoration", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { weddingId, actor } = await seed(db);
+      const helper = as(db, weddingId, actor.helper);
+      const partner = as(db, weddingId, actor.partner);
+      await db
+        .update(t.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "decisions",
+              action: "edit",
+              effect: "allow",
+              scope: "explicitly_shared",
+            },
+          ],
+        })
+        .where(eq(t.weddingMemberships.actorId, actor.helper));
+      const { id } = await partner.create();
+      const neverShared = await helper.create();
+      await partner.share(id, actor.helper, true);
+      await helper.update(id, 1, { title: "Shared edit" });
+      const expiry = (accessExpiresAt: Date) =>
+        db
+          .update(t.weddingMemberships)
+          .set({ accessExpiresAt })
+          .where(eq(t.weddingMemberships.actorId, actor.helper));
+      await expiry(new Date(0));
+      await expect(helper.history(id)).rejects.toThrow();
+      expect((await partner.history(id)).items[0]).toMatchObject({
+        actorName: "helper",
+        accessExpired: true,
+        accessRemoved: false,
+        current: { title: "Shared edit" },
+      });
+      expect((await partner.history(neverShared.id)).items[0]).toMatchObject({
+        accessExpired: false,
+        accessRemoved: false,
+      });
+      await expiry(new Date(Date.now() + 86400000));
+      expect((await helper.history(id)).items[0]).toMatchObject({
+        actorName: "helper",
+        accessExpired: false,
+        accessRemoved: false,
+      });
+      await partner.share(id, actor.helper, false, 1);
+      expect((await partner.history(id)).items[0]).toMatchObject({
+        actorName: "helper",
+        accessExpired: false,
+        accessRemoved: true,
+      });
     });
   });
 });

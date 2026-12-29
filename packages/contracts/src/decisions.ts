@@ -151,6 +151,7 @@ export const decisionHistorySchema = z.strictObject({
         actorId: id,
         actorName: z.string(),
         accessRemoved: z.boolean(),
+        accessExpired: z.boolean(),
         occurredAt: z.iso.datetime(),
         previous: decisionFieldsSchema.nullable(),
         current: decisionFieldsSchema,
