@@ -42,9 +42,11 @@ export function Guests(props: GuestsProps) {
     const labels = workspaceMessages(props.locale);
     return (
       <section lang={props.locale}>
-        <h1 id="guest-denied" tabIndex={-1} role="alert">
-          {labels.itemUnavailable}
-        </h1>
+        <div role="alert">
+          <h1 id="guest-denied" tabIndex={-1}>
+            {labels.itemUnavailable}
+          </h1>
+        </div>
         <a
           href={
             "/weddings/" +

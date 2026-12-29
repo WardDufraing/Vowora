@@ -35,6 +35,11 @@ const en = {
   removed: "Access removed",
   expired: "Access expired",
   links: "Guest group",
+  linkDiscarded:
+    "Guest group unavailable. Your change to the guest link was discarded. Review your other changes before saving.",
+  keepOtherEdits: "Continue without the link change",
+  actionDenied: "You don’t have permission to make this change.",
+  checkAccess: "Checking your access. Try saving again shortly.",
   noLink: "No linked group",
   link: "Choose guest group",
   guestUnavailable:
@@ -118,6 +123,12 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     removed: "Toegang ingetrokken",
     expired: "Toegang verlopen",
     links: "Gastengroep",
+    linkDiscarded:
+      "Gastengroep niet beschikbaar. Je wijziging aan de koppeling is vervallen. Controleer je andere wijzigingen voordat je opslaat.",
+    keepOtherEdits: "Doorgaan zonder de koppeling te wijzigen",
+    actionDenied: "Je hebt geen toestemming voor deze wijziging.",
+    checkAccess:
+      "Je toegang wordt gecontroleerd. Probeer straks opnieuw op te slaan.",
     noLink: "Geen gekoppelde groep",
     link: "Gastengroep kiezen",
     guestUnavailable:
@@ -203,6 +214,13 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     removed: "Accès retiré",
     expired: "Accès expiré",
     links: "Groupe d’invités",
+    linkDiscarded:
+      "Groupe d’invités indisponible. La modification du lien a été annulée. Vérifiez vos autres modifications avant d’enregistrer.",
+    keepOtherEdits: "Continuer sans modifier le lien",
+    actionDenied:
+      "Vous n’avez pas l’autorisation d’effectuer cette modification.",
+    checkAccess:
+      "Vérification de vos droits en cours. Réessayez d’enregistrer dans un instant.",
     noLink: "Aucun groupe lié",
     link: "Choisir un groupe d’invités",
     guestUnavailable:
@@ -288,6 +306,12 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     removed: "Zugriff entzogen",
     expired: "Zugriff abgelaufen",
     links: "Gästegruppe",
+    linkDiscarded:
+      "Gästegruppe nicht verfügbar. Deine Änderung an der Verknüpfung wurde verworfen. Prüfe deine anderen Änderungen vor dem Speichern.",
+    keepOtherEdits: "Ohne Änderung der Verknüpfung fortfahren",
+    actionDenied: "Du hast keine Berechtigung für diese Änderung.",
+    checkAccess:
+      "Dein Zugriff wird geprüft. Versuche gleich noch einmal zu speichern.",
     noLink: "Keine verknüpfte Gruppe",
     link: "Gästegruppe wählen",
     guestUnavailable:

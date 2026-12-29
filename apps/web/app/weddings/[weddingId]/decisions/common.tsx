@@ -72,7 +72,9 @@ export function Unavailable({ scope }: { scope: Scope }) {
   const labels = workspaceMessages(scope.locale);
   return (
     <>
-      <h1 role="alert">{labels.itemUnavailable}</h1>
+      <div role="alert">
+        <h1>{labels.itemUnavailable}</h1>
+      </div>
       <a href={href(scope).replace("/decisions", "/dashboard")}>
         {labels.itemUnavailableAction}
       </a>
@@ -90,6 +92,14 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
     "loading",
   );
   const denied = useRef(false);
+  const [actionFailed, setActionFailed] = useState(false);
+  // A navigation prompt can invoke Save even while its form is hidden.
+  // Include background reads and the gap before React commits a refresh.
+  const checkedData = useRef<T | undefined>(undefined);
+  const accessChecked = useCallback(
+    () => data !== undefined && checkedData.current === data,
+    [data],
+  );
   const focusHeading = useRef(false);
   useEffect(() => {
     if (state === "ready" && focusHeading.current) {
@@ -101,11 +111,14 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
   const { tag } = scope;
   const deny = useCallback(() => {
     denied.current = true;
+    checkedData.current = undefined;
     setData(undefined);
     setState("denied");
   }, []);
-  const reload = useCallback(() => {
+  const reload = useCallback((result?: "denied" | "saved") => {
     if (denied.current) return;
+    if (result) setActionFailed(result === "denied");
+    checkedData.current = undefined;
     focusHeading.current = true;
     setState("loading");
     setPages([]);
@@ -128,11 +141,13 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
       if (!response.ok) throw new Error();
       const fresh = schema.parse(await response.json()).data;
       if (signal.aborted || denied.current) return;
+      checkedData.current = fresh;
       setData(fresh);
       setState("ready");
     }
     function refresh(check = true) {
       if (denied.current) return;
+      checkedData.current = undefined;
       request?.abort();
       if (check) setState("loading");
       request = new AbortController();
@@ -172,7 +187,7 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
       <p role="status">{l.loading}</p>
     ) : state === "failed" ? (
       <div role="alert">
-        {l.failed} <button onClick={reload}>{l.retry}</button>
+        {l.failed} <button onClick={() => reload()}>{l.retry}</button>
       </div>
     ) : null;
   function pagination(next: string | null, title: string) {
@@ -197,7 +212,20 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
       )
     );
   }
-  return { state, feedback, data, deny, reload, pagination };
+  const actionFeedback =
+    state === "ready" && actionFailed ? (
+      <p role="alert">{l.actionDenied}</p>
+    ) : null;
+  return {
+    state,
+    feedback,
+    actionFeedback,
+    data,
+    deny,
+    reload,
+    pagination,
+    accessChecked,
+  };
 }
 
 export async function writeDecision(

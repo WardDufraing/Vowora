@@ -1,4 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import {
   decisionFieldsSchema,
   decisionCreatedResponseSchema,
@@ -26,6 +32,7 @@ type Props = {
   scope: Scope;
   canLink: boolean;
   checking: boolean;
+  accessChecked: () => boolean;
   reload: () => void;
   catalog: Catalog;
   detail?: DecisionDetail;
@@ -164,6 +171,7 @@ export function DecisionEditor({
   scope,
   canLink,
   checking,
+  accessChecked,
   reload,
   catalog,
   detail,
@@ -173,7 +181,9 @@ export function DecisionEditor({
     l = decisionMessages[locale],
     m = weddingMessages(locale);
   const guard = useWorkspaceNavigationGuard();
-  const [item] = useState(detail?.item);
+  const [item] = useState(
+    () => detail && { ...detail.item, guestGroupId: undefined },
+  );
   const [requestId] = useState(() => crypto.randomUUID());
   const [title, setTitle] = useState(item?.title ?? "");
   const [status, setStatus] = useState<DecisionFields["status"]>(
@@ -185,12 +195,15 @@ export function DecisionEditor({
   // Undefined means untouched. A permission refresh can reveal or redact the
   // saved link without changing the decision version. Never clear that link
   // on an unrelated edit or restore an old selection after access is lost.
-  const [link, setLink] = useState<Group | null>();
-  if (!canLink && link !== undefined) setLink(undefined);
+  const [link, setLink] = useState<Group | null | "discarded">();
+  const reviewLink = link === "discarded";
+  if (!canLink && link !== undefined && !reviewLink) setLink("discarded");
   const group =
     link === undefined
       ? detail?.linkedGroups.find((g) => g.id === detail.item.guestGroupId)
-      : (link ?? undefined);
+      : reviewLink
+        ? undefined
+        : (link ?? undefined);
   const [options, setOptions] = useState(item?.options.join("\n") ?? "");
   const [choice, setChoice] = useState(
     item?.outcome?.kind === "option" ? item.outcome.value : "",
@@ -205,7 +218,7 @@ export function DecisionEditor({
   // Drop the link draft and recheck the record (or creation permissions)
   // before showing the remaining edits. Never retry a write automatically.
   const guestDenied = useCallback(() => {
-    setLink(undefined);
+    setLink((current) => (current === undefined ? undefined : "discarded"));
     setError(l.guestUnavailable);
     reload();
   }, [l, reload]);
@@ -265,6 +278,8 @@ export function DecisionEditor({
       requestAnimationFrame(() => document.getElementById(id)?.focus());
       return { invalidFieldId: id };
     }
+    if (checking || !accessChecked()) return failure(l.checkAccess);
+    if (link === "discarded") return { invalidFieldId: "decision-review-link" };
     if (changed || categoryGone) return failure(l.conflict);
     const invalidDates = ["dueDate", "reminderDate"].filter((key) => {
       const input = document.getElementById("decision-" + key);
@@ -312,9 +327,11 @@ export function DecisionEditor({
         : await writeDecision(scope, "", { ...fields.data, requestId });
       if (!live.current) return false;
       if (response.status === 401 || response.status === 403) {
-        if (response.status === 403 && fields.data.guestGroupId !== undefined)
+        if (response.status === 403 && fields.data.guestGroupId !== undefined) {
           guestDenied();
-        else deny();
+          return { invalidFieldId: "decision-review-link" };
+        }
+        deny();
         return false;
       }
       if (response.status === 409 || response.status === 400)
@@ -341,7 +358,7 @@ export function DecisionEditor({
       }
     }
   }
-  useEffect(() => {
+  useLayoutEffect(() => {
     saveRef.current = save;
   });
   if (receipt)
@@ -543,7 +560,7 @@ export function DecisionEditor({
               </FormField>
             </>
           )}
-          {canLink && !checking && (
+          {canLink && !checking && !reviewLink && (
             <GroupPicker
               scope={scope}
               deny={deny}
@@ -553,7 +570,25 @@ export function DecisionEditor({
             />
           )}
         </fieldset>
-        {(error || changed || categoryGone) && (
+        {reviewLink && (
+          <div>
+            <p role="alert" id="decision-link-warning">
+              {l.linkDiscarded}
+            </p>
+            <button
+              type="button"
+              id="decision-review-link"
+              aria-describedby="decision-link-warning"
+              onClick={() => {
+                setLink(undefined);
+                setError(undefined);
+              }}
+            >
+              {l.keepOtherEdits}
+            </button>
+          </div>
+        )}
+        {!reviewLink && (error || changed || categoryGone) && (
           <div tabIndex={-1} role="alert" id="decision-error">
             {error ?? l.conflict}
             {detail && changed && (
@@ -564,7 +599,12 @@ export function DecisionEditor({
           </div>
         )}
         <div className="button-row">
-          <button type="submit" disabled={pending || changed || categoryGone}>
+          <button
+            type="submit"
+            disabled={
+              pending || checking || reviewLink || changed || categoryGone
+            }
+          >
             {pending ? l.saving : l.save}
           </button>
           <a className="button button--secondary" href={target}>

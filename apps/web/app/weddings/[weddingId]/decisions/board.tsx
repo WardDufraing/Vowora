@@ -97,11 +97,16 @@ export function DecisionBoard({
 }) {
   const { locale } = scope,
     l = decisionMessages[locale];
-  const { feedback, data, state, deny, reload, pagination } = useDecisions(
-    scope,
-    "/board",
-    decisionBoardResponseSchema,
-  );
+  const {
+    feedback,
+    data,
+    state,
+    deny,
+    reload,
+    pagination,
+    actionFeedback,
+    accessChecked,
+  } = useDecisions(scope, "/board", decisionBoardResponseSchema);
   if (create)
     return (
       <>
@@ -110,6 +115,7 @@ export function DecisionBoard({
           <div hidden={state !== "ready"}>
             {data.creatable ? (
               <DecisionEditor
+                accessChecked={accessChecked}
                 checking={state !== "ready"}
                 reload={reload}
                 scope={scope}
@@ -136,6 +142,7 @@ export function DecisionBoard({
           </a>
         )}
       </header>
+      {actionFeedback}
       {feedback ??
         (data && (
           <>

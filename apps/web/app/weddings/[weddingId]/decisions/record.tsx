@@ -109,11 +109,16 @@ export function DecisionRecord({
 }) {
   const { locale } = scope,
     l = decisionMessages[locale];
-  const { data, feedback, deny, reload, state, pagination } = useDecisions(
-    scope,
-    "/" + id + "/detail",
-    decisionDetailResponseSchema,
-  );
+  const {
+    data,
+    feedback,
+    deny,
+    reload,
+    state,
+    pagination,
+    actionFeedback,
+    accessChecked,
+  } = useDecisions(scope, "/" + id + "/detail", decisionDetailResponseSchema);
   if (!data) return feedback;
   const { item, catalog, history } = data;
   if (item.id !== id) return <Unavailable scope={scope} />;
@@ -124,6 +129,7 @@ export function DecisionRecord({
         <div hidden={state !== "ready"}>
           {data.editable ? (
             <DecisionEditor
+              accessChecked={accessChecked}
               checking={state !== "ready"}
               reload={reload}
               scope={scope}
@@ -159,6 +165,7 @@ export function DecisionRecord({
           </a>
         )}
       </header>
+      {actionFeedback}
       <Values scope={scope} detail={data} fields={item} />
       <RecordControls
         key={[

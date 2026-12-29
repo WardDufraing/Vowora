@@ -16,7 +16,11 @@ import {
   type Scope,
 } from "./common";
 
-type Props = { scope: Scope; deny: () => void; reload: () => void };
+type Props = {
+  scope: Scope;
+  deny: () => void;
+  reload: (result?: "denied" | "saved") => void;
+};
 type Command = {
   title: string;
   description: string;
@@ -60,7 +64,15 @@ function useCommand({ scope, reload, deny }: Props) {
         action.body(name.trim()),
         update ? "PATCH" : "POST",
       );
-      if (response.status === 401 || response.status === 403) return deny();
+      if (response.status === 401) return deny();
+      if (response.status === 403) {
+        // A denied action can have narrower scope than the board or record.
+        // Close the stale confirmation and recheck View before any feedback.
+        trigger.current = null;
+        set(undefined);
+        reload("denied");
+        return;
+      }
       if (response.status === 409 || response.status === 400)
         return setError(l.conflict);
       if (!response.ok) throw new Error();
@@ -72,7 +84,7 @@ function useCommand({ scope, reload, deny }: Props) {
       schema.parse(await response.json());
       trigger.current = null;
       set(undefined);
-      reload();
+      reload("saved");
     } catch {
       setError(l.saveError);
     } finally {

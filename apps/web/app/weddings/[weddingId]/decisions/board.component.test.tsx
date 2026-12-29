@@ -11,8 +11,13 @@ import type { DecisionDetail } from "@vowora/contracts";
 import { DecisionBoard, DecisionCard } from "./board";
 import { DecisionEditor } from "./editor";
 
+const guard = vi.hoisted(() => ({
+  register: vi.fn<(form: { save: () => Promise<unknown> }) => void>(),
+  setDirty: vi.fn(),
+  setFormSaving: vi.fn(),
+}));
 vi.mock("../../../../components/app-shell", () => ({
-  useWorkspaceNavigationGuard: () => null,
+  useWorkspaceNavigationGuard: () => guard,
 }));
 afterEach(() => vi.unstubAllGlobals());
 const scope = {
@@ -149,6 +154,7 @@ it("preserves a previously invisible guest link on unrelated edits and redacts i
       catalog={catalog}
       deny={vi.fn()}
       checking={false}
+      accessChecked={() => true}
       reload={vi.fn()}
       detail={
         canLink
@@ -191,6 +197,33 @@ const creation = {
   canLinkGuests: true,
   nextCursor: null,
 };
+it("blocks a guarded save while the editor is rechecking access", async () => {
+  let complete!: (response: Response) => void;
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(creation))
+    .mockImplementationOnce(
+      () =>
+        new Promise<Response>((resolve) => {
+          complete = resolve;
+        }),
+    );
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionBoard scope={scope} create />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), {
+    target: { value: "Unsaved draft" },
+  });
+  const form = guard.register.mock.calls.at(-1)![0];
+  fireEvent(window, new Event("focus"));
+  await act(async () => {
+    expect(await form.save()).toEqual({ invalidFieldId: "decision-error" });
+  });
+  expect(fetch).toHaveBeenCalledTimes(2);
+  complete(new Response(null, { status: 403 }));
+  await screen.findByText("This item is unavailable");
+  expect(screen.queryByDisplayValue("Unsaved draft")).toBeNull();
+});
+
 it("hides a creation draft until guest denial is followed by a successful board check", async () => {
   const fetch = vi
     .fn()

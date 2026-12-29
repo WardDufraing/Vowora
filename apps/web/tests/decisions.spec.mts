@@ -308,6 +308,15 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
           visitor.getByText("This item is unavailable"),
         ).toBeVisible();
         await expect(visitor.getByText(title)).toHaveCount(0);
+        await expect(
+          visitor.getByRole("heading", {
+            level: 1,
+            name: "This item is unavailable",
+          }),
+        ).toBeVisible();
+        expect(
+          (await new AxeBuilder({ page: visitor }).analyze()).violations,
+        ).toEqual([]);
         const dialog = page.getByRole("dialog");
         await page
           .getByRole("button", { name: "Share · Fixture helper", exact: true })
@@ -633,6 +642,15 @@ test("share confirmations reject changed grants and linked guests distinguish it
             }),
           ).toHaveAttribute("href", root + "/dashboard?locale=fr");
           await expect(clientPage.getByText("Private guest")).toHaveCount(0);
+          await expect(
+            clientPage.getByRole("heading", {
+              level: 1,
+              name: "Cet élément est indisponible",
+            }),
+          ).toBeVisible();
+          expect(
+            (await new AxeBuilder({ page: clientPage }).analyze()).violations,
+          ).toEqual([]);
         }
         // Change just Guests View before the next refresh, first while
         // choosing a group, then after selecting one but before saving.
@@ -695,6 +713,11 @@ test("share confirmations reject changed grants and linked guests distinguish it
             .getByRole("alert")
             .filter({ hasText: "Guest group unavailable" }),
         ).toBeVisible();
+        const acknowledge = guestPage.getByRole("button", {
+          name: "Continue without the link change",
+        });
+        await expect(save).toBeDisabled();
+        await acknowledge.click();
         const retry = guestPage.waitForRequest(base + api + "/" + id);
         await save.click();
         expect((await retry).postDataJSON()).not.toHaveProperty("guestGroupId");
@@ -702,6 +725,85 @@ test("share confirmations reject changed grants and linked guests distinguish it
           guestPage.getByRole("heading", { name: "Changed arrangement" }),
         ).toBeVisible();
 
+        for (const unlink of [false, true]) {
+          await test.step(
+            "Review a discarded " +
+              (unlink ? "removal" : "selection") +
+              " before guarded Save",
+            async () => {
+              await guestsAccess(true);
+              const resource = api + "/" + id;
+              const initial = (await (await owner.request.get(resource)).json())
+                .data;
+              if (unlink) {
+                expect(
+                  (
+                    await owner.request.patch(resource, {
+                      headers,
+                      data: {
+                        expectedVersion: initial.version,
+                        guestGroupId: group.id,
+                      },
+                    })
+                  ).status(),
+                ).toBe(200);
+              }
+              await guestPage.goto(root + "/decisions/" + id + "/edit");
+              const draft = unlink ? "Keep original link" : "Keep no link";
+              await title.fill(draft);
+              await choose.click();
+              await guestPage
+                .getByRole("combobox", { name: "Guest group" })
+                .selectOption(unlink ? "" : group.id);
+              await guestsAccess(false);
+              const request = guestPage.waitForResponse(
+                base + resource + "/detail",
+              );
+              await guestPage.evaluate(() =>
+                window.dispatchEvent(new Event("focus")),
+              );
+              expect((await request).status()).toBe(200);
+              await expect(acknowledge).toBeVisible();
+              await expect(
+                guestPage.getByRole("alert").filter({
+                  hasText: "Your change to the guest link was discarded",
+                }),
+              ).toBeVisible();
+              await expect(guestPage.getByText(group.name)).toHaveCount(0);
+              await expect(choose).toHaveCount(0);
+              await expect(title).toHaveValue(draft);
+              await title.fill(draft + " edited");
+              await expect(save).toBeDisabled();
+              const guardedSave = async () => {
+                await guestPage
+                  .getByRole("link", { name: "Cancel", exact: true })
+                  .click();
+                await guestPage
+                  .getByRole("dialog", { name: "Unsaved changes" })
+                  .getByRole("button", { name: "Save", exact: true })
+                  .click();
+              };
+              await guardedSave();
+              await expect(acknowledge).toBeFocused();
+              expect(
+                (await (await owner.request.get(resource)).json()).data.title,
+              ).toBe(initial.title);
+              await acknowledge.click();
+              const accepted = guestPage.waitForRequest(base + resource);
+              await guardedSave();
+              expect((await accepted).postDataJSON()).not.toHaveProperty(
+                "guestGroupId",
+              );
+              await expect(
+                guestPage.getByRole("heading", { name: draft + " edited" }),
+              ).toBeVisible();
+              expect(
+                (await (await owner.request.get(resource)).json()).data
+                  .guestGroupId,
+              ).toBe(unlink ? group.id : null);
+            },
+          );
+        }
         await page.goto(
           "/weddings/" + foreignWeddingId + "/guests?group=" + group.id,
         );
@@ -711,6 +813,140 @@ test("share confirmations reject changed grants and linked guests distinguish it
         await expect(
           page.getByRole("link", { name: "View your accessible weddings" }),
         ).toHaveAttribute("href", "/weddings?choose=true");
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+
+test("scoped action denials recheck board and detail access without revealing hidden decisions", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { base, contexts, weddingId, identities, close } =
+        await weddingBrowser(
+          browser,
+          config.connectionString,
+          client,
+          schemaName,
+        );
+      try {
+        const [owner, , helper] = contexts;
+        const page = await helper.newPage();
+        const path = "/weddings/" + weddingId + "/decisions";
+        const api = "/api/v1" + path;
+        const headers = { origin: base };
+        const setup = async (target: string, data: unknown) => {
+          const response = await owner.request.post(api + target, {
+            headers,
+            data,
+          });
+          expect(response.ok()).toBe(true);
+          return (await response.json()).data;
+        };
+        await client.query(
+          `UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1,permission_overrides='[{"area":"decisions","action":"edit","scope":"explicitly_shared","effect":"allow"}]' WHERE id=$1`,
+          [identities[2].membershipId],
+        );
+        const version = async () =>
+          (await (await owner.request.get(api)).json()).data.catalog.version;
+        const name = "Custom category";
+        const catalog = await setup("/categories", {
+          expectedVersion: await version(),
+          change: { action: "create", name },
+        });
+        const categoryId = catalog.items.at(-1).id;
+        const hidden = await setup("", {
+          title: "Hidden decision",
+          categoryId,
+          requestId: randomUUID(),
+        });
+        const visible = await setup("", {
+          title: "Shared decision",
+          requestId: randomUUID(),
+        });
+        await setup("/" + visible.id + "/shares", {
+          actorId: identities[2].id,
+          expectedVersion: 0,
+          shared: true,
+        });
+        const dialog = page.getByRole("dialog");
+        const denied = page.getByRole("alert").filter({
+          hasText: "You don’t have permission to make this change.",
+        });
+        for (const action of ["Move to trash", "Restore"]) {
+          if (action === "Restore") {
+            await setup("/categories", {
+              expectedVersion: await version(),
+              change: {
+                action: "trash",
+                id: categoryId,
+                confirmName: name,
+                confirmCount: 1,
+              },
+            });
+          }
+          await page.goto(path);
+          await page.locator(".decision-categories summary").click();
+          await page
+            .getByRole("group", { name, exact: true })
+            .getByRole("button", { name: action })
+            .click();
+          if (action === "Move to trash")
+            await expect(dialog).toContainText(
+              "Decisions losing this category · 0",
+            );
+          const response = page.waitForResponse(base + api + "/categories");
+          await dialog.getByRole("button", { name: action }).click();
+          expect((await response).status()).toBe(403);
+          await expect(denied).toBeVisible();
+          await expect(
+            page.getByRole("link", { name: /Shared decision/ }),
+          ).toBeVisible();
+          await expect(dialog).toHaveCount(0);
+          expect(await page.content()).not.toContain(hidden.title);
+          expect(
+            (await (await owner.request.get(api + "/" + hidden.id)).json()).data
+              .categoryId,
+          ).toBe(action === "Restore" ? null : categoryId);
+        }
+        await page.getByRole("link", { name: /Shared decision/ }).click();
+        await page.getByRole("button", { name: "Cancel decision" }).click();
+        await client.query(
+          `UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1,permission_overrides='[]' WHERE id=$1`,
+          [identities[2].membershipId],
+        );
+        await dialog.getByRole("button", { name: "Cancel decision" }).click();
+        await expect(denied).toBeVisible();
+        await expect(
+          page.getByRole("heading", { name: visible.title }),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("button", { name: "Cancel decision" }),
+        ).toHaveCount(0);
+        await setup("/" + visible.id + "/shares", {
+          actorId: identities[2].id,
+          expectedVersion: 1,
+          shared: false,
+        });
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await expect(
+          page.getByRole("heading", { name: "This item is unavailable" }),
+        ).toBeVisible();
+        await expect(denied).toHaveCount(0);
+        expect(await page.content()).not.toContain(visible.title);
       } finally {
         await close();
       }
