@@ -71,6 +71,40 @@ it("distinguishes loading, recovery and an empty view without creation access", 
   await screen.findByText("No guest groups yet");
   expect(screen.queryByText("Add group")).not.toBeInTheDocument();
 });
+it("retries a linked group after directory failure and respects dismissal", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data, meta }))
+    .mockResolvedValueOnce(
+      Response.json({
+        data: { ...group, catalog: { version: 0, labels: [] } },
+        meta,
+      }),
+    )
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(Response.json({ data, meta }));
+  vi.stubGlobal("fetch", fetch);
+  render(
+    <Guests
+      weddingId={weddingId}
+      tag="session"
+      locale="en"
+      initialGroup={group.id}
+    />,
+  );
+  fireEvent.click(await screen.findByText("Try again"));
+  expect(await screen.findByRole("dialog", { name: group.name })).toBeVisible();
+  expect(fetch.mock.calls[2][0]).toBe(
+    "/api/v1/weddings/" + weddingId + "/guests/" + group.id,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  fireEvent(window, new Event("focus"));
+  fireEvent.click(await screen.findByText("Try again"));
+  await screen.findByText("No guest groups yet");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(5);
+});
 it.each(["en", "nl", "de", "fr"] as const)(
   "preserves the draft with localized validation in %s",
   (locale) => {

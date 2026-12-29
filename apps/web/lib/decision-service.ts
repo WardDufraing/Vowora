@@ -1,6 +1,7 @@
 import { z } from "zod";
 import {
   decisionDetailResponseSchema,
+  decisionBoardResponseSchema,
   decisionAttentionResponseSchema,
   decisionShareCommandSchema,
   decisionSharesResponseSchema,
@@ -42,6 +43,7 @@ export async function decisionRequest(
   params: { weddingId: string; decisionId?: string },
   operation:
     | "list"
+    | "board"
     | "attention"
     | "detail"
     | "create"
@@ -96,6 +98,7 @@ export async function decisionRequest(
       search.size !== new Set(search.keys()).size ||
       (search.size &&
         operation !== "list" &&
+        operation !== "board" &&
         operation !== "history" &&
         operation !== "detail")
     )
@@ -125,18 +128,21 @@ export async function decisionRequest(
         correlationId,
       );
     }
-    if (operation === "list") {
+    if (operation === "list" || operation === "board") {
       const { cursor, input } = page();
-      const { next, ...result } = await listDecisions(db, {
+      const { next, canLinkGuests, ...result } = await listDecisions(db, {
         actorId,
         weddingId,
         ...input,
       });
+      const data = { ...result, nextCursor: next ? cursor.encode(next) : null };
       return jsonResponse(
-        decisionPageResponseSchema.parse({
-          data: { ...result, nextCursor: next ? cursor.encode(next) : null },
-          meta,
-        }),
+        operation === "board"
+          ? decisionBoardResponseSchema.parse({
+              data: { ...data, canLinkGuests },
+              meta,
+            })
+          : decisionPageResponseSchema.parse({ data, meta }),
         correlationId,
       );
     }
@@ -200,7 +206,7 @@ export async function decisionRequest(
     }
     const body = () => request.json().catch(() => undefined);
     if (operation === "shares" || operation === "share") {
-      const data = await decisionShares(
+      const { members } = await decisionShares(
         db,
         capability,
         decisionId!,
@@ -209,7 +215,21 @@ export async function decisionRequest(
           : undefined,
       );
       return jsonResponse(
-        decisionSharesResponseSchema.parse({ data, meta }),
+        decisionSharesResponseSchema.parse({
+          data: {
+            // Only /detail includes the prospective access used for confirmation.
+            members: members.map(
+              ({ actorId, name, version, shared, access }) => ({
+                actorId,
+                name,
+                version,
+                shared,
+                access,
+              }),
+            ),
+          },
+          meta,
+        }),
         correlationId,
       );
     }

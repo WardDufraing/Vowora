@@ -124,6 +124,8 @@ export function DecisionRecord({
         <div hidden={state !== "ready"}>
           {data.editable ? (
             <DecisionEditor
+              checking={state !== "ready"}
+              reload={reload}
               scope={scope}
               canLink={item.guestGroupId !== undefined}
               detail={data}

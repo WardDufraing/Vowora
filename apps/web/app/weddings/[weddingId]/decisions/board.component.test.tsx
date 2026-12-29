@@ -148,6 +148,8 @@ it("preserves a previously invisible guest link on unrelated edits and redacts i
       scope={scope}
       catalog={catalog}
       deny={vi.fn()}
+      checking={false}
+      reload={vi.fn()}
       detail={
         canLink
           ? {
@@ -180,6 +182,60 @@ it("preserves a previously invisible guest link on unrelated edits and redacts i
   ).toBeNull();
   expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Edit");
 });
+
+const creation = {
+  catalog,
+  items: [],
+  editable: true,
+  creatable: true,
+  canLinkGuests: true,
+  nextCursor: null,
+};
+it("hides a creation draft until guest denial is followed by a successful board check", async () => {
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(creation))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(response({ ...creation, canLinkGuests: false }));
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionBoard scope={scope} create />);
+  fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), {
+    target: { value: "Draft title" },
+  });
+  fireEvent.click(screen.getByText("Choose guest group"));
+  await screen.findByText("Try again");
+  expect(screen.queryByRole("textbox", { name: "Title" })).toBeNull();
+  expect(screen.queryByText("Choose guest group")).toBeNull();
+  fireEvent.click(screen.getByText("Try again"));
+  expect(await screen.findByRole("textbox", { name: "Title" })).toHaveValue(
+    "Draft title",
+  );
+  expect(screen.queryByText("Choose guest group")).toBeNull();
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Guest group unavailable",
+  );
+});
+it.each([401, 403])(
+  "discards drafts on session or authoritative board denial after Guests %i",
+  async (status) => {
+    const fetch = vi
+      .fn()
+      .mockResolvedValueOnce(response(creation))
+      .mockResolvedValueOnce(new Response(null, { status }))
+      .mockResolvedValueOnce(new Response(null, { status: 403 }));
+    vi.stubGlobal("fetch", fetch);
+    render(<DecisionBoard scope={scope} create />);
+    fireEvent.change(await screen.findByRole("textbox", { name: "Title" }), {
+      target: { value: "Private draft" },
+    });
+    fireEvent.click(screen.getByText("Choose guest group"));
+    expect(await screen.findByText("This item is unavailable")).toBeVisible();
+    expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+    fireEvent(window, new Event("focus"));
+    expect(fetch).toHaveBeenCalledTimes(status === 401 ? 2 : 3);
+  },
+);
 
 it("retains a category draft across failed revalidation but discards it on denial", async () => {
   const data = {

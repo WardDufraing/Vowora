@@ -104,12 +104,12 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
     setData(undefined);
     setState("denied");
   }, []);
-  function reload() {
+  const reload = useCallback(() => {
     if (denied.current) return;
     focusHeading.current = true;
     setState("loading");
     setPages([]);
-  }
+  }, []);
   useEffect(() => {
     let request: AbortController | undefined;
     const cursor = pages.at(-1);
@@ -163,7 +163,7 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
       window.removeEventListener("pageshow", restore);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [url, tag, pages, schema, deny]);
+  }, [url, tag, pages, schema, deny, reload]);
   const l = decisionMessages[scope.locale];
   const feedback =
     state === "denied" ? (

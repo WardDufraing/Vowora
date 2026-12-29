@@ -2,7 +2,7 @@
 import { ListChecks, ChevronRight } from "lucide-react";
 import {
   decisionAttentionResponseSchema,
-  decisionPageResponseSchema,
+  decisionBoardResponseSchema,
   type DecisionFields,
 } from "@vowora/contracts";
 import { decisionMessages } from "../../../../lib/decision-messages";
@@ -99,8 +99,8 @@ export function DecisionBoard({
     l = decisionMessages[locale];
   const { feedback, data, state, deny, reload, pagination } = useDecisions(
     scope,
-    "",
-    decisionPageResponseSchema,
+    "/board",
+    decisionBoardResponseSchema,
   );
   if (create)
     return (
@@ -110,6 +110,8 @@ export function DecisionBoard({
           <div hidden={state !== "ready"}>
             {data.creatable ? (
               <DecisionEditor
+                checking={state !== "ready"}
+                reload={reload}
                 scope={scope}
                 canLink={data.canLinkGuests}
                 catalog={data.catalog}

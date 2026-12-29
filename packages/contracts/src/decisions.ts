@@ -139,10 +139,12 @@ export const decisionCatalogSchema = z.strictObject({
 export const decisionPageSchema = z.strictObject({
   editable: z.boolean(),
   creatable: z.boolean(),
-  canLinkGuests: z.boolean(),
   catalog: decisionCatalogSchema,
   items: z.array(decisionSchema.safeExtend({ editable: z.boolean() })).max(100),
   nextCursor: z.string().nullable(),
+});
+export const decisionBoardSchema = decisionPageSchema.extend({
+  canLinkGuests: z.boolean(),
 });
 export const decisionHistorySchema = z.strictObject({
   items: z
@@ -177,17 +179,15 @@ export const decisionShareCommandSchema = z.union([
   }),
 ]);
 export type DecisionShareCommand = z.infer<typeof decisionShareCommandSchema>;
+const shareMember = z.strictObject({
+  actorId: id,
+  name: z.string(),
+  version: z.int32().nonnegative(),
+  shared: z.boolean(),
+  access: decisionAccess,
+});
 export const decisionSharesSchema = z.strictObject({
-  members: z.array(
-    z.strictObject({
-      actorId: id,
-      name: z.string(),
-      version: z.int32().nonnegative(),
-      shared: z.boolean(),
-      access: decisionAccess,
-      sharedAccess: decisionAccess,
-    }),
-  ),
+  members: z.array(shareMember),
 });
 
 export const decisionAttentionSchema = z.array(
@@ -204,7 +204,11 @@ export const decisionDetailSchema = z.strictObject({
   item: decisionSchema,
   editable: z.boolean(),
   catalog: decisionCatalogSchema,
-  shares: decisionSharesSchema.nullable(),
+  shares: z
+    .strictObject({
+      members: z.array(shareMember.extend({ sharedAccess: decisionAccess })),
+    })
+    .nullable(),
   linkedGroups: z.array(z.strictObject({ id, name: label })),
   history: decisionHistorySchema,
 });

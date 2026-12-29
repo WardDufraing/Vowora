@@ -179,7 +179,9 @@ function GuestDirectory({
       // drafts and their navigation guards mounted until access is known.
       setStatus("failed");
       setResults(undefined);
-      setPanel(undefined);
+      // Retain only the pending deep link. Never reopen a dismissed panel
+      // or resume an export from an earlier directory snapshot.
+      setPanel((current) => (current === initialGroup ? current : undefined));
     }
     function refresh() {
       clearTimeout(timer);
@@ -221,7 +223,7 @@ function GuestDirectory({
       window.removeEventListener("pageshow", restored);
       document.removeEventListener("visibilitychange", visible);
     };
-  }, [api, tag, cursors, filter, filtered, deny, rememberFocus]);
+  }, [api, tag, cursors, filter, filtered, deny, rememberFocus, initialGroup]);
   // Only restore the order immediately preceding this successful write.
   // Never substitute a newer version obtained by a directory refresh.
   async function undoReorder() {

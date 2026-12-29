@@ -1,11 +1,45 @@
 import AxeBuilder from "@axe-core/playwright";
 import { randomUUID } from "node:crypto";
 import { expect, test } from "@playwright/test";
+import { z } from "zod";
+import {
+  decisionCatalogSchema,
+  decisionSchema,
+  responseMetadataSchema,
+} from "@vowora/contracts";
 import {
   parseTestMigrationConfig,
   withIsolatedTestSchema,
 } from "@vowora/database/testing";
 import { weddingBrowser } from "./support/wedding-browser.mjs";
+
+// Pin the strict 11-a client shapes independently of the server's board DTOs.
+const legacyPage = z.strictObject({
+  meta: responseMetadataSchema,
+  data: z.strictObject({
+    editable: z.boolean(),
+    creatable: z.boolean(),
+    catalog: decisionCatalogSchema,
+    items: z
+      .array(decisionSchema.safeExtend({ editable: z.boolean() }))
+      .max(100),
+    nextCursor: z.string().nullable(),
+  }),
+});
+const legacyShares = z.strictObject({
+  meta: responseMetadataSchema,
+  data: z.strictObject({
+    members: z.array(
+      z.strictObject({
+        actorId: z.uuidv7().toLowerCase(),
+        name: z.string(),
+        version: z.int32().nonnegative(),
+        shared: z.boolean(),
+        access: z.enum(["none", "view", "edit"]),
+      }),
+    ),
+  }),
+});
 
 test("the authenticated decision API rechecks links, cursors, shares and optimistic cancellation", async ({
   browser,
@@ -69,9 +103,24 @@ test("the authenticated decision API rechecks links, cursors, shares and optimis
             })
           ).status(),
         ).toBe(201);
-        const page = (await (await owner.get(api + "?limit=1")).json()).data;
+        const page = legacyPage.parse(
+          await (await owner.get(api + "?limit=1")).json(),
+        ).data;
         const next = api + "?limit=1&cursor=" + page.nextCursor;
         expect((await owner.get(next)).status()).toBe(200);
+        const board = api + "/board";
+        const first = (await (await owner.get(board + "?limit=1")).json()).data;
+        expect(first.items).toEqual(page.items);
+        expect(first.canLinkGuests).toBe(true);
+        expect(
+          (
+            await owner.get(board + "?limit=1&cursor=" + first.nextCursor)
+          ).status(),
+        ).toBe(200);
+        expect((await foreign.get(board)).status()).toBe(403);
+        expect(
+          (await (await helper.get(board)).json()).data.canLinkGuests,
+        ).toBe(false);
         for (const invalid of [
           next + "x",
           next + "&limit=1",
@@ -111,9 +160,23 @@ test("the authenticated decision API rechecks links, cursors, shares and optimis
             headers,
             data: { actorId: identities[2].id, shared, expectedVersion },
           });
-        expect((await share(true, 0)).status()).toBe(200);
+        const granted = await share(true, 0);
+        expect(granted.status()).toBe(200);
+        const members = legacyShares.parse(await granted.json()).data.members;
+        expect(members).toContainEqual(
+          expect.objectContaining({
+            actorId: identities[2].id,
+            shared: true,
+            version: 1,
+            access: "view",
+          }),
+        );
         expect((await helper.get(path + "/shares")).status()).toBe(403);
-        expect((await owner.get(path + "/shares")).status()).toBe(200);
+        const overview = await owner.get(path + "/shares");
+        expect(overview.status()).toBe(200);
+        expect(legacyShares.parse(await overview.json()).data.members).toEqual(
+          members,
+        );
         expect((await helper.get(path)).status()).toBe(200);
         expect((await helper.patch(path, patch)).status()).toBe(403);
         expect((await owner.delete(path, { headers })).status()).toBe(400);
@@ -284,7 +347,11 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
         ).toBeVisible();
         await visitor.evaluate(() => window.dispatchEvent(new Event("focus")));
         await expect(visitor.getByText(title)).toHaveCount(0);
-        await expect(visitor.getByRole("alert")).toBeVisible();
+        await expect(
+          visitor
+            .getByRole("alert")
+            .filter({ hasText: "Cet élément est indisponible" }),
+        ).toBeVisible();
         expect(
           (await (await helper.request.get(api + "/attention")).json()).data,
         ).toEqual([]);
@@ -333,7 +400,7 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
         await dialog.getByLabel("Category").fill("Music");
         const refreshed = page.waitForResponse(
           (response) =>
-            response.url() === base + api &&
+            response.url() === base + api + "/board" &&
             response.request().method() === "GET",
         );
         await page.evaluate(() => window.dispatchEvent(new Event("focus")));
@@ -567,6 +634,74 @@ test("share confirmations reject changed grants and linked guests distinguish it
           ).toHaveAttribute("href", root + "/dashboard?locale=fr");
           await expect(clientPage.getByText("Private guest")).toHaveCount(0);
         }
+        // Change just Guests View before the next refresh, first while
+        // choosing a group, then after selecting one but before saving.
+        const guestsAccess = async (allow: boolean) => {
+          const grants = [
+            {
+              area: "decisions",
+              action: "edit",
+              scope: "explicitly_shared",
+              effect: "allow",
+            },
+          ];
+          if (allow)
+            grants.push({
+              area: "guests",
+              action: "view",
+              scope: "workspace",
+              effect: "allow",
+            });
+          await client.query(
+            `UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1,permission_overrides=$1 WHERE id=$2`,
+            [JSON.stringify(grants), identities[2].membershipId],
+          );
+        };
+        await guestsAccess(true);
+        await guestPage.goto(root + "/decisions/" + id + "/edit");
+        const title = guestPage.getByLabel("Title");
+        const choose = guestPage.getByRole("button", {
+          name: "Choose guest group",
+        });
+        const save = guestPage.getByRole("button", { name: "Save decision" });
+        await title.fill("Changed arrangement");
+        await guestsAccess(false);
+        const picker = guestPage.waitForResponse(
+          base + "/api/v1" + root + "/guests",
+        );
+        await choose.click();
+        expect((await picker).status()).toBe(403);
+        await expect(title).toBeVisible();
+        await expect(choose).toHaveCount(0);
+        await expect(title).toHaveValue("Changed arrangement");
+        await guestsAccess(true);
+        await guestPage.evaluate(() =>
+          window.dispatchEvent(new Event("focus")),
+        );
+        await choose.click();
+        await guestPage
+          .getByRole("combobox", { name: "Guest group" })
+          .selectOption(group.id);
+        await guestsAccess(false);
+        const patch = guestPage.waitForResponse(base + api + "/" + id);
+        await save.click();
+        expect((await patch).status()).toBe(403);
+        await expect(title).toBeVisible();
+        await expect(choose).toHaveCount(0);
+        await expect(guestPage.getByText(group.name)).toHaveCount(0);
+        await expect(title).toHaveValue("Changed arrangement");
+        await expect(
+          guestPage
+            .getByRole("alert")
+            .filter({ hasText: "Guest group unavailable" }),
+        ).toBeVisible();
+        const retry = guestPage.waitForRequest(base + api + "/" + id);
+        await save.click();
+        expect((await retry).postDataJSON()).not.toHaveProperty("guestGroupId");
+        await expect(
+          guestPage.getByRole("heading", { name: "Changed arrangement" }),
+        ).toBeVisible();
+
         await page.goto(
           "/weddings/" + foreignWeddingId + "/guests?group=" + group.id,
         );

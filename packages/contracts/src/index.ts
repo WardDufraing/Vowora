@@ -1,5 +1,6 @@
 import {
   decisionAttentionSchema,
+  decisionBoardSchema,
   decisionDetailSchema,
   decisionSharesSchema,
   decisionShareCommandSchema,
@@ -825,6 +826,10 @@ export type AcceptOrganizationInvitationRequest = z.infer<
   typeof acceptOrganizationInvitationRequestSchema
 >;
 
+export const decisionBoardResponseSchema = z.strictObject({
+  data: decisionBoardSchema,
+  meta: responseMetadataSchema,
+});
 export const decisionAttentionResponseSchema = z.strictObject({
   data: decisionAttentionSchema,
   meta: responseMetadataSchema,
@@ -2641,6 +2646,17 @@ export const openApiDocument = {
         "All visible Open and Deferred decisions, ordered by due or follow-up date.",
       ),
     },
+    "/api/v1/weddings/{weddingId}/decisions/board": {
+      parameters: decisionPaths.slice(0, 1),
+      get: {
+        ...decisionOperation(
+          "decisionBoard",
+          "DecisionBoardResponse",
+          "Chronological decision page with the current permission to link a guest group when creating a decision.",
+        ),
+        parameters: decisionPagination,
+      },
+    },
     "/api/v1/weddings/{weddingId}/decisions/categories": {
       parameters: decisionPaths.slice(0, 1),
       post: decisionOperation(
@@ -3357,6 +3373,7 @@ export const openApiDocument = {
       DecisionAttentionResponse: z.toJSONSchema(
         decisionAttentionResponseSchema,
       ),
+      DecisionBoardResponse: z.toJSONSchema(decisionBoardResponseSchema),
       DecisionDetailResponse: z.toJSONSchema(decisionDetailResponseSchema),
       DecisionPageResponse: z.toJSONSchema(decisionPageResponseSchema),
       DecisionCatalogResponse: z.toJSONSchema(decisionCatalogResponseSchema),

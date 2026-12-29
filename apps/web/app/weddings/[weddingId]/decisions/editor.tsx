@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   decisionFieldsSchema,
   decisionCreatedResponseSchema,
@@ -25,6 +25,8 @@ import {
 type Props = {
   scope: Scope;
   canLink: boolean;
+  checking: boolean;
+  reload: () => void;
   catalog: Catalog;
   detail?: DecisionDetail;
   deny: () => void;
@@ -33,11 +35,13 @@ type Group = DecisionDetail["linkedGroups"][number];
 function GroupPicker({
   scope,
   deny,
+  guestDenied,
   group,
   change,
 }: {
   scope: Scope;
   deny: () => void;
+  guestDenied: () => void;
   group: Group | undefined;
   change: (value: Group | undefined) => void;
 }) {
@@ -68,7 +72,8 @@ function GroupPicker({
         },
       );
       if (signal.aborted) return;
-      if (response.status === 401 || response.status === 403) return deny();
+      if (response.status === 401) return deny();
+      if (response.status === 403) return guestDenied();
       if (!response.ok) throw new Error();
       const { data: result } = guestCollectionResponseSchema.parse(
         await response.json(),
@@ -83,7 +88,7 @@ function GroupPicker({
       if (!signal.aborted) fail(true);
     });
     return () => controller.abort();
-  }, [open, pages, tag, weddingId, deny]);
+  }, [open, pages, tag, weddingId, deny, guestDenied]);
   function page(value: string[]) {
     fail(false);
     setData(undefined);
@@ -158,6 +163,8 @@ function GroupPicker({
 export function DecisionEditor({
   scope,
   canLink,
+  checking,
+  reload,
   catalog,
   detail,
   deny,
@@ -194,6 +201,14 @@ export function DecisionEditor({
   const [rationale, setRationale] = useState(item?.outcome?.rationale ?? "");
   const [invalid, setInvalid] = useState<string[]>([]);
   const [error, setError] = useState<string>();
+  // A Guests denial does not establish whether the decision is editable.
+  // Drop the link draft and recheck the record (or creation permissions)
+  // before showing the remaining edits. Never retry a write automatically.
+  const guestDenied = useCallback(() => {
+    setLink(undefined);
+    setError(l.guestUnavailable);
+    reload();
+  }, [l, reload]);
   const [pending, busy] = useState(false);
   const [receipt, saved] = useState(false);
   const lock = useRef(false);
@@ -297,7 +312,9 @@ export function DecisionEditor({
         : await writeDecision(scope, "", { ...fields.data, requestId });
       if (!live.current) return false;
       if (response.status === 401 || response.status === 403) {
-        deny();
+        if (response.status === 403 && fields.data.guestGroupId !== undefined)
+          guestDenied();
+        else deny();
         return false;
       }
       if (response.status === 409 || response.status === 400)
@@ -338,7 +355,9 @@ export function DecisionEditor({
     invalid.includes(field) ? { error: message } : {};
   return (
     <>
-      <h1>{item ? l.edit : l.new}</h1>
+      <h1 id="decision-heading" tabIndex={-1}>
+        {item ? l.edit : l.new}
+      </h1>
       <form
         autoComplete="off"
         onFocusCapture={(event) => {
@@ -524,10 +543,11 @@ export function DecisionEditor({
               </FormField>
             </>
           )}
-          {canLink && (
+          {canLink && !checking && (
             <GroupPicker
               scope={scope}
               deny={deny}
+              guestDenied={guestDenied}
               group={group}
               change={(value) => setLink(value ?? null)}
             />

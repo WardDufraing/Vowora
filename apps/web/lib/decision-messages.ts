@@ -37,6 +37,8 @@ const en = {
   links: "Guest group",
   noLink: "No linked group",
   link: "Choose guest group",
+  guestUnavailable:
+    "Guest group unavailable. Review your changes before saving.",
   shareTitle: "Sharing and access",
   view: "View",
   accessEdit: "Edit",
@@ -118,6 +120,8 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     links: "Gastengroep",
     noLink: "Geen gekoppelde groep",
     link: "Gastengroep kiezen",
+    guestUnavailable:
+      "Gastengroep niet beschikbaar. Controleer je wijzigingen voordat je opslaat.",
     shareTitle: "Delen en toegang",
     view: "Bekijken",
     accessEdit: "Bewerken",
@@ -201,6 +205,8 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     links: "Groupe d’invités",
     noLink: "Aucun groupe lié",
     link: "Choisir un groupe d’invités",
+    guestUnavailable:
+      "Groupe d’invités indisponible. Vérifiez vos modifications avant d’enregistrer.",
     shareTitle: "Partage et accès",
     view: "Lecture",
     accessEdit: "Modification",
@@ -284,6 +290,8 @@ export const decisionMessages: Record<AppLocale, typeof en> = {
     links: "Gästegruppe",
     noLink: "Keine verknüpfte Gruppe",
     link: "Gästegruppe wählen",
+    guestUnavailable:
+      "Gästegruppe nicht verfügbar. Prüfe deine Änderungen vor dem Speichern.",
     shareTitle: "Freigabe und Zugriff",
     view: "Ansehen",
     accessEdit: "Bearbeiten",
