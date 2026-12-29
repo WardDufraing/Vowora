@@ -155,16 +155,18 @@ export function DecisionBoard({
               <p>{l.empty}</p>
             )}
             {pagination(data.nextCursor, l.title)}
-            {data.editable && (
-              <CategoryManager
-                scope={scope}
-                catalog={data.catalog}
-                reload={reload}
-                deny={deny}
-              />
-            )}
           </>
         ))}
+      {data?.editable && (
+        <CategoryManager
+          key={String(data.catalog.canManageSuggested)}
+          scope={scope}
+          catalog={data.catalog}
+          checking={state !== "ready"}
+          reload={reload}
+          deny={deny}
+        />
+      )}
     </>
   );
 }

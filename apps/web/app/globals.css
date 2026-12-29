@@ -1798,7 +1798,7 @@ body:has(.app-shell) .app-preferences {
   background: var(--destructive);
   color: var(--destructive-surface);
 }
-@media (max-width: 40rem) and (min-height: 34rem) {
+@media (min-width: 24rem) and (max-width: 40rem) and (min-height: 34rem) {
   .decisions:not(.dialog__content) form > .button-row {
     position: sticky;
     bottom: calc(5rem + env(safe-area-inset-bottom));

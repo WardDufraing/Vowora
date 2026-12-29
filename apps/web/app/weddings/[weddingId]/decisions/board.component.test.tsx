@@ -180,3 +180,38 @@ it("preserves a previously invisible guest link on unrelated edits and redacts i
   ).toBeNull();
   expect(screen.getByRole("textbox", { name: "Title" })).toHaveValue("Edit");
 });
+
+it("retains a category draft across failed revalidation but discards it on denial", async () => {
+  const data = {
+    catalog,
+    items: [],
+    canLinkGuests: false,
+    editable: true,
+    creatable: true,
+    nextCursor: null,
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(response(data))
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockResolvedValueOnce(response(data))
+    .mockResolvedValueOnce(new Response(null, { status: 403 }));
+  vi.stubGlobal("fetch", fetch);
+  render(<DecisionBoard scope={scope} create={false} />);
+  fireEvent.click(await screen.findByText("Categories"));
+  fireEvent.click(screen.getByRole("button", { name: "Add category" }));
+  fireEvent.change(await screen.findByRole("textbox", { name: "Category" }), {
+    target: { value: "Private draft" },
+  });
+  fireEvent(window, new Event("focus"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not load");
+  expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+  expect(await screen.findByDisplayValue("Private draft")).toBeVisible();
+  fireEvent(window, new Event("focus"));
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "This item is unavailable",
+  );
+  expect(screen.queryByDisplayValue("Private draft")).toBeNull();
+  expect(screen.queryByText("Categories")).toBeNull();
+});

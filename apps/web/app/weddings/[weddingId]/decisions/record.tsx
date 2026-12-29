@@ -159,7 +159,15 @@ export function DecisionRecord({
       </header>
       <Values scope={scope} detail={data} fields={item} />
       <RecordControls
-        key={[item.version, data.editable, !!data.shares].join("-")}
+        key={[
+          item.version,
+          data.editable,
+          data.shares?.members
+            .map((m) =>
+              [m.actorId, m.version, m.access, m.sharedAccess].join(":"),
+            )
+            .join("|") ?? "unavailable",
+        ].join("-")}
         scope={scope}
         detail={data}
         deny={deny}

@@ -170,13 +170,7 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
           )!,
         );
         const [membershipId, target] = locked.entries().next().value ?? [];
-        if (
-          !membershipId ||
-          !target ||
-          (change.shared &&
-            !permits(target, "view", "decisions", "explicitly_shared"))
-        )
-          throw new DecisionError("denied");
+        if (!membershipId || !target) throw new DecisionError("denied");
         const [before] = await tx
           .select()
           .from(shares)
@@ -187,8 +181,22 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
               eq(shares.decisionId, id),
             ),
           );
-        if ((before?.version ?? 0) !== change.expectedVersion)
+        // An area grant or expiry can change both sides of the confirmation
+        // without advancing the share version. Check under the membership lock.
+        const currentAccess = effectiveAccess(target, before?.shared ?? null);
+        const resultAccess = effectiveAccess(target, change.shared);
+        if (
+          (before?.version ?? 0) !== change.expectedVersion ||
+          ("expectedAccess" in change &&
+            currentAccess !== change.expectedAccess) ||
+          ("expectedResult" in change && resultAccess !== change.expectedResult)
+        )
           throw new DecisionError("conflict");
+        if (
+          change.shared &&
+          !permits(target, "view", "decisions", "explicitly_shared")
+        )
+          throw new DecisionError("denied");
         if ((before?.shared ?? false) !== change.shared) {
           const values = {
             shared: change.shared,
@@ -211,9 +219,7 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
             weddingId,
           ).loadWeddingMembership({ actorId: change.actorId, weddingId });
           if (!current) throw new DecisionError("denied");
-          const unchanged =
-            effectiveAccess(target, before?.shared ?? null) ===
-            effectiveAccess(target, change.shared);
+          const unchanged = currentAccess === resultAccess;
           await appendAuthorizedOutboxEvent(
             call.authorization,
             tx,

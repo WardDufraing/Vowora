@@ -341,6 +341,34 @@ export function DecisionEditor({
       <h1>{item ? l.edit : l.new}</h1>
       <form
         autoComplete="off"
+        onFocusCapture={(event) => {
+          const control = event.target;
+          const actions = event.currentTarget.querySelector<HTMLElement>(
+            ":scope > .button-row",
+          );
+          const nav = document.querySelector<HTMLElement>(".mobile-bottom-nav");
+          const header =
+            document.querySelector<HTMLElement>(".app-shell__header");
+          const top = header?.getBoundingClientRect().bottom ?? 0;
+          let bottom = nav?.offsetHeight
+            ? nav.getBoundingClientRect().top
+            : window.innerHeight;
+          if (
+            actions &&
+            !actions.contains(control) &&
+            getComputedStyle(actions).position === "sticky"
+          ) {
+            bottom = Math.min(bottom, actions.getBoundingClientRect().top);
+          }
+          // Native Tab scrolling ignores fixed navigation and wrapped actions.
+          const rect = control.getBoundingClientRect();
+          if (rect.height && (rect.top < top + 4 || rect.bottom > bottom - 4)) {
+            window.scrollBy({
+              top: (rect.top + rect.bottom - top - bottom) / 2,
+              behavior: "instant",
+            });
+          }
+        }}
         noValidate
         onChange={dirty}
         onSubmit={(event) => {

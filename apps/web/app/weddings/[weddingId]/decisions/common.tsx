@@ -90,6 +90,13 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
     "loading",
   );
   const denied = useRef(false);
+  const focusHeading = useRef(false);
+  useEffect(() => {
+    if (state === "ready" && focusHeading.current) {
+      focusHeading.current = false;
+      document.getElementById("decision-heading")?.focus();
+    }
+  }, [state, data]);
   const url = api(scope) + path;
   const { tag } = scope;
   const deny = useCallback(() => {
@@ -99,6 +106,7 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
   }, []);
   function reload() {
     if (denied.current) return;
+    focusHeading.current = true;
     setState("loading");
     setPages([]);
   }
@@ -171,7 +179,7 @@ export function useDecisions<T>(scope: Scope, path: string, schema: Reader<T>) {
     function go(to: string[]) {
       setState("loading");
       setPages(to);
-      document.querySelector<HTMLElement>("#decision-heading")?.focus();
+      focusHeading.current = true;
     }
     return (
       (pages.length > 0 || next) && (

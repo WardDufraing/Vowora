@@ -2700,7 +2700,7 @@ export const openApiDocument = {
       post: decisionOperation(
         "changeDecisionShare",
         "DecisionSharesResponse",
-        "Share or unshare this decision within current area permissions.",
+        "Share or unshare within area permissions. Alongside the required share version, send expectedAccess and expectedResult together to bind both sides of a confirmation.",
         "DecisionShareCommand",
       ),
     },

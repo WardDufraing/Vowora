@@ -9,6 +9,7 @@ import {
 } from "@vowora/contracts";
 import { UsersRound } from "lucide-react";
 import type { AppLocale } from "../../../../i18n/messages";
+import { workspaceMessages } from "../../../../lib/workspace-messages";
 import { guestMessages } from "../../../../lib/guest-messages";
 import { labelMessages } from "../../../../lib/guest-label-messages";
 import { directoryMessages } from "../../../../lib/guest-directory-messages";
@@ -37,6 +38,26 @@ export function Guests(props: GuestsProps) {
   // and any late save callbacks. Only a fresh visit can mount another one.
   const [denied, deny] = useState<"access" | "undo">();
   if (!denied) return <GuestDirectory {...props} deny={deny} />;
+  if (props.initialGroup && denied === "access") {
+    const labels = workspaceMessages(props.locale);
+    return (
+      <section lang={props.locale}>
+        <h1 id="guest-denied" tabIndex={-1} role="alert">
+          {labels.itemUnavailable}
+        </h1>
+        <a
+          href={
+            "/weddings/" +
+            props.weddingId +
+            "/dashboard" +
+            (props.locale === "en" ? "" : "?locale=" + props.locale)
+          }
+        >
+          {labels.itemUnavailableAction}
+        </a>
+      </section>
+    );
+  }
   const l = guestMessages[props.locale];
   return (
     <section className="guest-directory" lang={props.locale}>

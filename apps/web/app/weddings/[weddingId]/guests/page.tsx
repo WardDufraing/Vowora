@@ -25,10 +25,8 @@ export default async function GuestsPage({
   if (!parsed.success) notFound();
   const weddingId = parsed.data;
   const locale = weddingLocale((await searchParams).locale);
-  const group = z
-    .uuidv7()
-    .toLowerCase()
-    .safeParse((await searchParams).group).data;
+  const rawGroup = (await searchParams).group;
+  const group = z.uuidv7().toLowerCase().safeParse(rawGroup).data;
   const requestedPath = `/weddings/${weddingId}/guests`;
   const session = await getAuth().api.getSession({
     headers: await headers(),
@@ -44,10 +42,16 @@ export default async function GuestsPage({
     );
   }
   const actorId = session.user.id;
+  const shell = await loadWeddingShellForActor({ actorId, weddingId }).catch(
+    () => undefined,
+  );
+  if (!shell) return <WorkspaceUnavailable kind="wedding" locale={locale} />;
+  if (rawGroup !== undefined && !group)
+    return (
+      <WorkspaceUnavailable kind="item" weddingId={weddingId} locale={locale} />
+    );
   let navigation;
   try {
-    const shell = await loadWeddingShellForActor({ actorId, weddingId });
-    if (!shell) throw new Error();
     navigation = resolveWeddingShellNavigation({
       actorId,
       weddingId,
@@ -57,7 +61,13 @@ export default async function GuestsPage({
       locale,
     });
   } catch {
-    return <WorkspaceUnavailable kind="wedding" locale={locale} />;
+    return (
+      <WorkspaceUnavailable
+        kind={group ? "item" : "wedding"}
+        weddingId={weddingId}
+        locale={locale}
+      />
+    );
   }
   const tag = weddingSessionTag(session.session.id, weddingId);
   return (

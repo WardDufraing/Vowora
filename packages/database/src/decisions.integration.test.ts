@@ -282,6 +282,56 @@ describe("wedding decisions", () => {
   });
 });
 describe("Decision sharing and tenant boundaries", () => {
+  it("rejects stale access confirmations without writing a share or invalidation", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { actor, weddingId } = await seed(db);
+      const partner = as(db, weddingId, actor.partner);
+      const { id } = await partner.create();
+      const changeGrant = async (action: "edit" | "view") =>
+        db
+          .update(t.weddingMemberships)
+          .set({
+            permissionOverrides: [
+              {
+                area: "decisions",
+                action,
+                effect: "allow",
+                scope: "explicitly_shared",
+              },
+            ],
+          })
+          .where(eq(t.weddingMemberships.actorId, actor.helper));
+      const confirm = async (
+        shared: boolean,
+        expectedVersion: number,
+        expectedAccess: "none" | "view" | "edit",
+        expectedResult: "none" | "view" | "edit",
+      ) =>
+        decisionShares(db, await partner.op(id), id, {
+          actorId: actor.helper,
+          shared,
+          expectedVersion,
+          expectedAccess,
+          expectedResult,
+        });
+      const before = await db.select().from(t.outboxEvents);
+      await changeGrant("edit");
+      await expect(confirm(true, 0, "none", "view")).rejects.toMatchObject({
+        reason: "conflict",
+      });
+      expect(await db.select().from(t.decisionShares)).toHaveLength(0);
+      expect(await db.select().from(t.outboxEvents)).toEqual(before);
+      await confirm(true, 0, "none", "edit");
+      await changeGrant("view");
+      await expect(confirm(false, 1, "edit", "none")).rejects.toMatchObject({
+        reason: "conflict",
+      });
+      expect((await partner.detail(id)).shares?.members).toMatchObject([
+        { version: 1, shared: true, access: "view" },
+      ]);
+    });
+  });
   it("binds grants to explicit shares, protects other records, and retains attribution after unsharing", async () => {
     await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
       const db = createTestDatabase(client);

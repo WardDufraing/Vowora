@@ -30,9 +30,18 @@ function useCommand({ scope, reload, deny }: Props) {
   const [pending, busy] = useState(false);
   const [error, setError] = useState<string>();
   const lock = useRef(false);
+  const trigger = useRef<HTMLElement | null>(null);
+  const [draftName, setDraftName] = useState("");
   const l = decisionMessages[scope.locale];
   function show(next?: Command) {
     if (lock.current) return;
+    if (next) {
+      trigger.current =
+        document.activeElement instanceof HTMLElement
+          ? document.activeElement
+          : null;
+      setDraftName(next.name ?? "");
+    }
     setError(undefined);
     set(next);
   }
@@ -61,9 +70,9 @@ function useCommand({ scope, reload, deny }: Props) {
           ? decisionCatalogResponseSchema
           : decisionSharesResponseSchema;
       schema.parse(await response.json());
+      trigger.current = null;
       set(undefined);
       reload();
-      document.getElementById("decision-heading")?.focus();
     } catch {
       setError(l.saveError);
     } finally {
@@ -82,6 +91,10 @@ function useCommand({ scope, reload, deny }: Props) {
         <Dialog.Overlay className="dialog__overlay" />
         <Dialog.Content
           className="dialog__content decisions"
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            if (trigger.current?.isConnected) trigger.current.focus();
+          }}
           lang={scope.locale}
         >
           <Dialog.Title>{command.title}</Dialog.Title>
@@ -103,7 +116,10 @@ function useCommand({ scope, reload, deny }: Props) {
                   disabled={pending}
                   required
                   maxLength={200}
-                  defaultValue={command.name}
+                  value={draftName}
+                  onChange={(event) => {
+                    setDraftName(event.target.value);
+                  }}
                   autoComplete="off"
                 />
               </label>
@@ -118,7 +134,14 @@ function useCommand({ scope, reload, deny }: Props) {
                 {l.cancel}
               </Dialog.Close>
               {error === l.conflict ? (
-                <button type="button" onClick={reload}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    trigger.current = null;
+                    show();
+                    reload();
+                  }}
+                >
                   {l.review}
                 </button>
               ) : (
@@ -205,6 +228,10 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
                         body: () => ({
                           actorId: member.actorId,
                           expectedVersion: member.version,
+                          expectedAccess: member.access,
+                          expectedResult: member.shared
+                            ? "none"
+                            : member.sharedAccess,
                           shared: !member.shared,
                         }),
                       })
@@ -226,7 +253,9 @@ export function RecordControls(props: Props & { detail: DecisionDetail }) {
 type Suggested = (typeof suggestedDecisionCategories)[number];
 const suggested = (id: string): id is Suggested =>
   suggestedDecisionCategories.some((value) => value === id);
-export function CategoryManager(props: Props & { catalog: Catalog }) {
+export function CategoryManager(
+  props: Props & { catalog: Catalog; checking: boolean },
+) {
   const {
       scope: { locale },
       catalog,
@@ -254,7 +283,7 @@ export function CategoryManager(props: Props & { catalog: Catalog }) {
     });
   }
   return (
-    <details className="decision-categories">
+    <details hidden={props.checking} className="decision-categories">
       <summary>{l.categories}</summary>
       <button
         onClick={() =>
@@ -391,7 +420,7 @@ export function CategoryManager(props: Props & { catalog: Catalog }) {
           );
         })}
       </ul>
-      {dialog}
+      {!props.checking && dialog}
     </details>
   );
 }

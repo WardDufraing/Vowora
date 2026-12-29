@@ -325,11 +325,27 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
           [],
         );
         await page.locator(".decision-categories summary").press("Enter");
-        await page.getByRole("button", { name: "Add category" }).click();
+        const addCategory = page.getByRole("button", {
+          name: "Add category",
+          exact: true,
+        });
+        await addCategory.press("Enter");
+        await dialog.getByLabel("Category").fill("Music");
+        const refreshed = page.waitForResponse(
+          (response) =>
+            response.url() === base + api &&
+            response.request().method() === "GET",
+        );
+        await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+        await refreshed;
+        await expect(dialog.getByLabel("Category")).toHaveValue("Music");
+        await page.keyboard.press("Escape");
+        await expect(addCategory).toBeFocused();
+        await addCategory.press("Enter");
         await dialog.getByLabel("Category").fill("Music");
         await dialog.getByRole("button", { name: "Add category" }).click();
         await expect(dialog).toHaveCount(0);
-        await page.locator(".decision-categories summary").press("Enter");
+        await expect(page.locator("#decision-heading")).toBeFocused();
         await page
           .getByRole("group", { name: "Music", exact: true })
           .getByRole("button", { name: "Move to trash" })
@@ -380,11 +396,63 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
             (v: { title: string }) => v.title,
           ),
         ).toEqual(["Confirm the catering budget", "Choose the welcome music"]);
+        await page.setViewportSize({ width: 320, height: 670 });
+        await page.goto(detail + "/edit?locale=de");
+        await page.locator("#decision-title").focus();
+        const seen = new Set<string>();
+        for (let i = 0; i < 20; i++) {
+          const control = await page.evaluate(() => {
+            const field = document.activeElement!;
+            const bounds = field.getBoundingClientRect();
+            const top = document
+              .querySelector(".app-shell__header")!
+              .getBoundingClientRect().bottom;
+            const bottom = document
+              .querySelector(".mobile-bottom-nav")!
+              .getBoundingClientRect().top;
+            const actions = document.querySelector(
+              ".decisions form > .button-row",
+            )!;
+            const footer =
+              getComputedStyle(actions).position === "sticky" &&
+              !actions.contains(field)
+                ? actions.getBoundingClientRect().top
+                : bottom;
+            return {
+              key: field.id || field.textContent,
+              visible:
+                bounds.top >= top && bounds.bottom <= Math.min(bottom, footer),
+              done: field.tagName === "A",
+            };
+          });
+          expect(control.visible, control.key ?? "focused control").toBe(true);
+          if (control.done) break;
+          seen.add(control.key ?? "");
+          if (control.key === "Gästegruppe wählen") {
+            await page.keyboard.press("Enter");
+            await expect(
+              page.getByRole("combobox", { name: "Gästegruppe" }),
+            ).toBeVisible();
+          }
+          await page.keyboard.press("Tab");
+        }
+        for (const key of [
+          "decision-title",
+          "decision-dueDate",
+          "decision-options",
+          "decision-choice",
+          "decision-rationale",
+          "Gästegruppe wählen",
+          "Entscheidung speichern",
+        ])
+          expect(seen.has(key), key).toBe(true);
+        await page.goto(detail);
         await page.getByRole("button", { name: "Reopen decision" }).click();
         await dialog.getByRole("button", { name: "Reopen decision" }).click();
         await expect(
           page.getByRole("button", { name: "Cancel decision" }),
         ).toBeVisible();
+        await expect(page.locator("#decision-heading")).toBeFocused();
         await page.getByRole("link", { name: "Edit decision" }).click();
         await page.getByLabel("Title").fill("Stale title");
         expect(
@@ -401,6 +469,113 @@ test("keyboard and mobile decisions stay scoped through dashboard, editing, shar
         expect(
           (await (await owner.request.get(api + "/" + id)).json()).data.title,
         ).toBe("Partner edit");
+      } finally {
+        await close();
+      }
+    },
+  );
+});
+test("share confirmations reject changed grants and linked guests distinguish item and wedding denials", async ({
+  browser,
+}) => {
+  test.skip(
+    !process.env.DATABASE_MIGRATION_URL && !process.env.CI,
+    "Requires disposable local PostgreSQL",
+  );
+  test.setTimeout(90000);
+  const config = parseTestMigrationConfig(process.env);
+  if (new URL(config.connectionString).hostname !== "127.0.0.1")
+    throw new Error("Loopback PostgreSQL required");
+  await withIsolatedTestSchema(
+    config,
+    randomUUID(),
+    async ({ client, schemaName }) => {
+      const { base, contexts, weddingId, identities, foreignWeddingId, close } =
+        await weddingBrowser(
+          browser,
+          config.connectionString,
+          client,
+          schemaName,
+        );
+      try {
+        const [owner, , helper] = contexts;
+        const page = await owner.newPage();
+        const root = "/weddings/" + weddingId,
+          api = "/api/v1" + root + "/decisions";
+        const headers = { origin: base };
+        const creation = await owner.request.post(api, {
+          headers,
+          data: { title: "Guest arrangement", requestId: randomUUID() },
+        });
+        const { id } = (await creation.json()).data;
+        await page.goto(root + "/decisions/" + id);
+        const trigger = page.getByRole("button", {
+          name: "Share · Fixture helper",
+          exact: true,
+        });
+        const dialog = page.getByRole("dialog");
+        await trigger.press("Enter");
+        await expect(dialog).toContainText("None → View");
+        await client.query(
+          `UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1,permission_overrides='[{"area":"decisions","action":"edit","scope":"explicitly_shared","effect":"allow"}]' WHERE id=$1`,
+          [identities[2].membershipId],
+        );
+        const confirmation = page.waitForResponse(
+          (response) => response.url() === base + api + "/" + id + "/shares",
+        );
+        await dialog.getByRole("button", { name: "Share" }).click();
+        expect((await confirmation).status()).toBe(409);
+        await expect(dialog.getByRole("alert")).toContainText(
+          "This has changed",
+        );
+        expect((await helper.request.get(api + "/" + id)).status()).toBe(403);
+        await dialog.getByRole("button", { name: "Reload" }).click();
+        await trigger.press("Enter");
+        await expect(dialog).toContainText("None → Edit");
+        await dialog.getByRole("button", { name: "Share" }).click();
+        await expect(
+          page.getByRole("button", { name: "Remove access · Fixture helper" }),
+        ).toBeVisible();
+        expect((await helper.request.get(api + "/" + id)).status()).toBe(200);
+        const group = (
+          await (
+            await owner.request.post("/api/v1" + root + "/guests", {
+              headers,
+              data: {
+                name: "Private guest",
+                requestId: randomUUID(),
+                adults: 1,
+                children: 0,
+                confirmed: false,
+              },
+            })
+          ).json()
+        ).data;
+        const guestPage = await helper.newPage();
+        for (const [clientPage, groupId] of [
+          [page, id],
+          [guestPage, group.id],
+        ] as const) {
+          await clientPage.goto(root + "/guests?locale=fr&group=" + groupId);
+          await expect(
+            clientPage.getByText("Cet élément est indisponible"),
+          ).toBeVisible();
+          await expect(
+            clientPage.getByRole("link", {
+              name: "Aller au tableau de bord de ce mariage",
+            }),
+          ).toHaveAttribute("href", root + "/dashboard?locale=fr");
+          await expect(clientPage.getByText("Private guest")).toHaveCount(0);
+        }
+        await page.goto(
+          "/weddings/" + foreignWeddingId + "/guests?group=" + group.id,
+        );
+        await expect(
+          page.getByText("This wedding is unavailable"),
+        ).toBeVisible();
+        await expect(
+          page.getByRole("link", { name: "View your accessible weddings" }),
+        ).toHaveAttribute("href", "/weddings?choose=true");
       } finally {
         await close();
       }
