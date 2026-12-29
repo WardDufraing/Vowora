@@ -658,3 +658,315 @@ describe("Decision categories and consistency", () => {
     );
   });
 });
+
+describe("Decision scope changes", () => {
+  it("rejects a write authorized before an access change committed during a lock wait", async () => {
+    await withIsolatedTestSchema(
+      config,
+      randomUUID(),
+      async ({ client, schemaName }) => {
+        const db = createTestDatabase(client);
+        const { weddingId, actor } = await seed(db);
+        const partner = as(db, weddingId, actor.partner);
+        const id = (await partner.create()).id;
+        const writer = new pg.Client({
+          connectionString: config.connectionString,
+          options: "-c search_path=" + schemaName + ",public",
+        });
+        await writer.connect();
+        try {
+          const helper = as(
+            createTestDatabase(writer),
+            weddingId,
+            actor.helper,
+          );
+          await client.query(
+            `UPDATE wedding_memberships SET permission_overrides='[{"area":"decisions","action":"edit","effect":"allow","scope":"explicitly_shared"}]' WHERE actor_id=$1`,
+            [actor.helper],
+          );
+          await partner.share(id, actor.helper, true);
+          const {
+            rows: [backend],
+          } = await writer.query("SELECT pg_backend_pid() AS pid");
+          await client.query("BEGIN");
+          await client.query(
+            "SELECT pg_advisory_xact_lock(hashtextextended($1::uuid::text,1003))",
+            [weddingId],
+          );
+          // Keep this decision editable. A scope change elsewhere must still
+          // invalidate the operation consumed just before the lock wait.
+          await client.query(
+            "UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1 WHERE actor_id=$1",
+            [actor.helper],
+          );
+          const pending = helper
+            .update(id, 1, { title: "Stale edit" })
+            .catch((error: unknown) => error);
+          const deadline = Date.now() + 5000;
+          let blocked = false;
+          while (!blocked && Date.now() < deadline) {
+            const {
+              rows: [row],
+            } = await client.query(
+              "SELECT pg_backend_pid()=ANY(pg_blocking_pids($1)) AS blocked",
+              [backend.pid],
+            );
+            blocked = row.blocked;
+            if (!blocked)
+              await new Promise((resolve) => setTimeout(resolve, 10));
+          }
+          await client.query("COMMIT");
+          expect(await pending).toMatchObject({ reason: "denied" });
+          expect(blocked).toBe(true);
+          expect(
+            await helper.update(id, 1, { title: "Current edit" }),
+          ).toMatchObject({ version: 2 });
+        } finally {
+          await writer.end();
+        }
+      },
+    );
+  });
+  it("unsharing overrides workspace View until explicitly restored, including counts, attribution and creation retries", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { weddingId, actor } = await seed(db);
+      const helper = as(db, weddingId, actor.helper);
+      const partner = as(db, weddingId, actor.partner);
+      await db
+        .update(t.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "decisions",
+              action: "view",
+              effect: "allow",
+              scope: "workspace",
+            },
+            {
+              area: "decisions",
+              action: "edit",
+              effect: "allow",
+              scope: "explicitly_shared",
+            },
+          ],
+        })
+        .where(eq(t.weddingMemberships.actorId, actor.helper));
+      const input = { ...record(), categoryId: "venue" };
+      const { id } = await helper.create(input);
+      const unaffected = await partner.create({
+        ...record(),
+        categoryId: "venue",
+      });
+      expect((await helper.list()).items).toHaveLength(2);
+      await partner.share(id, actor.helper, true);
+      await helper.update(id, 1, { title: "Shared edit" });
+      const stale = await helper.view(id);
+      const beforeReShare = await helper.view(id);
+      const revoked = await partner.share(id, actor.helper, false, 1);
+      expect(revoked.members).toMatchObject([
+        { access: "none", shared: false },
+      ]);
+      expect(
+        (await decisionShares(db, await partner.view(id), id)).members,
+      ).toEqual(revoked.members);
+      await partner.update(id, 2, { title: "Private edit" });
+      expect(await helper.create(input)).toEqual({ id });
+      await expect(helper.read(id)).rejects.toThrow();
+      await expect(helper.history(id)).rejects.toThrow();
+      await expect(
+        helper.update(id, 3, { status: "cancelled" }),
+      ).rejects.toThrow();
+      await expect(readDecision(db, stale, id)).rejects.toThrow();
+      const page = await helper.list();
+      expect(page.items.map((row) => row.id)).toEqual([unaffected.id]);
+      expect(page.catalog.items.find((c) => c.id === "venue")?.assigned).toBe(
+        1,
+      );
+      expect(
+        (await partner.history(id)).items
+          .filter((row) => row.actorId === actor.helper)
+          .map((row) => row.accessRemoved),
+      ).toEqual([true, true]);
+      const restored = await partner.share(id, actor.helper, true, 2);
+      await expect(readDecision(db, beforeReShare, id)).rejects.toThrow();
+      expect(restored.members).toMatchObject([
+        { access: "edit", shared: true },
+      ]);
+      expect((await helper.read(id)).title).toBe("Private edit");
+      expect(
+        (await helper.history(id)).items.every((row) => !row.accessRemoved),
+      ).toBe(true);
+      await helper.update(id, 3, { status: "deferred" });
+    });
+  });
+  it.each(["workspace", "assigned"])(
+    "allows assigned Edit with %s View to manage custom categories, never an unshared decision",
+    async (scope) => {
+      await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+        const db = createTestDatabase(client);
+        const { weddingId, actor } = await seed(db);
+        const helper = as(db, weddingId, actor.helper);
+        const partner = as(db, weddingId, actor.partner);
+        await db
+          .update(t.weddingMemberships)
+          .set({
+            permissionOverrides: [
+              { area: "decisions", action: "view", effect: "allow", scope },
+              {
+                area: "decisions",
+                action: "edit",
+                effect: "allow",
+                scope: "assigned",
+              },
+            ],
+          })
+          .where(eq(t.weddingMemberships.actorId, actor.helper));
+        const created = await helper.create();
+        const page = await helper.list();
+        expect(page).toMatchObject({
+          creatable: true,
+          editable: true,
+          catalog: { canManageSuggested: false },
+        });
+        expect(page.items).toHaveLength(scope === "assigned" ? 0 : 1);
+        const managed = await helper.categories({
+          action: "create",
+          name: "Lights",
+        });
+        const id = managed.items.find((item) => item.name === "Lights")!.id;
+        await helper.categories({
+          action: "trash",
+          id,
+          confirmName: "Lights",
+          confirmCount: 0,
+        });
+        await helper.categories({ action: "restore", id });
+        await expect(
+          helper.categories({ action: "rename", id: "venue", name: "Locked" }),
+        ).rejects.toMatchObject({ reason: "denied" });
+        await expect(
+          helper.update(created.id, 1, { categoryId: id }),
+        ).rejects.toThrow();
+        await partner.update(created.id, 1, { categoryId: id });
+        await expect(
+          helper.categories({
+            action: "trash",
+            id,
+            confirmName: "Lights",
+            confirmCount: scope === "assigned" ? 0 : 1,
+          }),
+        ).rejects.toMatchObject({ reason: "denied" });
+        expect((await partner.read(created.id)).categoryId).toBe(id);
+      });
+    },
+  );
+  it("invalidates both cursors on a non-anchor share change and rolls back a failed invalidation", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { weddingId, actor } = await seed(db);
+      const helper = as(db, weddingId, actor.helper);
+      const partner = as(db, weddingId, actor.partner);
+      const anchor = await partner.create({
+        ...record(),
+        dueDate: "2028-01-01",
+      });
+      const other = await partner.create();
+      await partner.update(anchor.id, 1, { title: "Shared choice" });
+      await partner.share(anchor.id, actor.helper, true);
+      await partner.share(other.id, actor.helper, true);
+      const first = await helper.list(1);
+      const history = await helper.history(anchor.id, 1);
+      const stale = await helper.view(anchor.id);
+      expect(first.next!.id).toBe(anchor.id);
+      const partnerScope = (await partner.list(1)).next!.scope;
+      await partner.share(other.id, actor.helper, false, 1);
+      await expect(
+        listDecisions(db, {
+          actorId: actor.helper,
+          weddingId,
+          limit: 1,
+          page: first.next!,
+        }),
+      ).rejects.toMatchObject({ reason: "invalid" });
+      await expect(
+        readDecisionHistory(db, await helper.view(anchor.id), anchor.id, {
+          limit: 1,
+          page: history.next!,
+        }),
+      ).rejects.toMatchObject({ reason: "invalid" });
+      await expect(readDecision(db, stale, anchor.id)).rejects.toThrow();
+      const currentScope = (await helper.history(anchor.id, 1)).next!.scope;
+      expect(currentScope).not.toBe(history.next!.scope);
+      expect((await partner.list(1)).next!.scope).toBe(partnerScope);
+      const [member] = await db
+        .select()
+        .from(t.weddingMemberships)
+        .where(eq(t.weddingMemberships.actorId, actor.helper));
+      const invalidations = await db
+        .select()
+        .from(t.outboxEvents)
+        .where(
+          eq(
+            t.outboxEvents.eventType,
+            "authorization.permission_scope_invalidated",
+          ),
+        );
+      expect(invalidations).toHaveLength(3);
+      expect(invalidations.map((row) => row.payload)).toContainEqual({
+        change: "permissions_changed",
+        effectiveAccess: "reduced",
+        membershipId: member!.id,
+        permissionScopeVersion: currentScope,
+        scope: "wedding",
+        scopeId: weddingId,
+      });
+      expect(await db.select().from(t.auditEvents)).toHaveLength(3);
+      await client.query(
+        "ALTER TABLE outbox_events ADD CONSTRAINT invalidation_failure CHECK (event_type <> 'authorization.permission_scope_invalidated') NOT VALID",
+      );
+      await expect(
+        partner.share(other.id, actor.helper, true, 2),
+      ).rejects.toThrow();
+      expect((await helper.history(anchor.id, 1)).next!.scope).toBe(
+        currentScope,
+      );
+      await expect(helper.read(other.id)).rejects.toThrow();
+      expect(
+        await db
+          .select()
+          .from(t.outboxEvents)
+          .where(eq(t.outboxEvents.eventType, "decision.share_changed")),
+      ).toHaveLength(3);
+    });
+  });
+  it("distinguishes never-shared creation from actual access removal", async () => {
+    await withIsolatedTestSchema(config, randomUUID(), async ({ client }) => {
+      const db = createTestDatabase(client);
+      const { weddingId, actor } = await seed(db);
+      const helper = as(db, weddingId, actor.helper);
+      const partner = as(db, weddingId, actor.partner);
+      await db
+        .update(t.weddingMemberships)
+        .set({
+          permissionOverrides: [
+            {
+              area: "decisions",
+              action: "edit",
+              effect: "allow",
+              scope: "explicitly_shared",
+            },
+          ],
+        })
+        .where(eq(t.weddingMemberships.actorId, actor.helper));
+      const { id } = await helper.create();
+      const removed = async () =>
+        (await partner.history(id)).items[0]!.accessRemoved;
+      expect(await removed()).toBe(false);
+      await partner.share(id, actor.helper, true);
+      expect(await removed()).toBe(false);
+      await partner.share(id, actor.helper, false, 1);
+      expect(await removed()).toBe(true);
+    });
+  });
+});

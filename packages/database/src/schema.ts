@@ -1868,6 +1868,9 @@ export const decisionHistory = pgTable(
     actorId: uuid("actor_id").notNull(),
     version: integer("version").notNull(),
     occurredAt: timestamp("occurred_at", { withTimezone: true }).notNull(),
+    // A scoped creator may be authorized to create without ever holding
+    // View. Preserve that distinction for later access-removal attribution.
+    actorHadView: boolean("actor_had_view").notNull(),
     previous: jsonb("previous").$type<DecisionFields>(),
     current: jsonb("current").$type<DecisionFields>().notNull(),
   },

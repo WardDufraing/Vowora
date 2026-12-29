@@ -19,6 +19,7 @@ CREATE TABLE "decision_history" (
 	"actor_id" uuid NOT NULL,
 	"version" integer NOT NULL,
 	"occurred_at" timestamp with time zone NOT NULL,
+	"actor_had_view" boolean NOT NULL,
 	"previous" jsonb,
 	"current" jsonb NOT NULL,
 	CONSTRAINT "decision_history_shape" CHECK ("decision_history"."version">0 and ("decision_history"."version"=1)=("decision_history"."previous" is null) and jsonb_typeof("decision_history"."current")='object')

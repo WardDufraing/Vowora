@@ -142,6 +142,19 @@ test("the authenticated decision API rechecks links, cursors, shares and optimis
         expect((await share(false, 1)).status()).toBe(200);
         expect((await helper.get(more)).status()).toBe(403);
         expect((await (await helper.get(api)).json()).data.items).toEqual([]);
+        // Broader area View must not resurrect a revoked share.
+        await client.query(
+          `UPDATE wedding_memberships SET permission_scope_version=permission_scope_version+1,permission_overrides='[{"area":"decisions","action":"view","scope":"workspace","effect":"allow"}]' WHERE id=$1`,
+          [identities[2].membershipId],
+        );
+        expect((await helper.get(path)).status()).toBe(403);
+        expect((await helper.get(path + "/history")).status()).toBe(403);
+        expect((await (await helper.get(api)).json()).data.items).toHaveLength(
+          1,
+        );
+        expect((await share(true, 2)).status()).toBe(200);
+        expect((await helper.get(path)).status()).toBe(200);
+        expect((await helper.get(more)).status()).toBe(400);
       } finally {
         await close();
       }

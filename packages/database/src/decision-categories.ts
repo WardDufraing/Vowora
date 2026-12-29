@@ -60,7 +60,7 @@ export async function catalog<HKT extends PgQueryResultHKT>(
   now: Date,
 ) {
   const { weddingId } = member;
-  const editable = permits(member, "edit", "decisions", "explicitly_shared");
+  const editable = permits(member, "edit", "decisions", "new_record");
   let rows = await db
     .select()
     .from(categories)

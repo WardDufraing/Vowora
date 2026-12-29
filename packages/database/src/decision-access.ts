@@ -52,6 +52,35 @@ export class DecisionAuthorizationState<
   ) {
     super(db);
   }
+  override async loadWeddingMembership(input: {
+    actorId: string;
+    weddingId: string;
+    authorizationSession?: unknown;
+  }) {
+    const base = await super.loadWeddingMembership(input);
+    if (!base) return undefined;
+    const session = (input.authorizationSession ??
+      this.db) as WeddingDatabase<HKT>;
+    // Shares are retained when revoked and each change advances precisely one
+    // revision. Their sum versions this member's Decisions scope without
+    // granting the runtime role write access to membership permissions.
+    const [result] = await session
+      .select({
+        revision: sql<string>`coalesce(sum(${decisionShares.version}),0)::text`,
+      })
+      .from(decisionShares)
+      .where(
+        and(
+          eq(decisionShares.weddingId, input.weddingId),
+          eq(decisionShares.actorId, input.actorId),
+        ),
+      );
+    return {
+      ...base,
+      permissionScopeVersion: `${base.permissionScopeVersion}:decisions:${result!.revision}`,
+    };
+  }
+
   override async loadWeddingRecord(input: {
     actorId: string;
     recordId: string;
@@ -63,19 +92,20 @@ export class DecisionAuthorizationState<
       .select({ weddingId: decisions.weddingId })
       .from(decisions)
       .where(target(this.weddingId, input.recordId));
-    return (
-      row && {
-        ...row,
-        area: "decisions" as const,
-        relationship: await relationship(
-          session,
-          this.weddingId,
-          input.recordId,
-          input.actorId,
-        ),
-        visibility: "wedding_shared" as const,
-      }
+    if (!row) return undefined;
+    const relation = await relationship(
+      session,
+      this.weddingId,
+      input.recordId,
+      input.actorId,
     );
+    if (!relation) return undefined;
+    return {
+      ...row,
+      area: "decisions" as const,
+      relationship: relation,
+      visibility: "wedding_shared" as const,
+    };
   }
 }
 
@@ -95,17 +125,21 @@ export async function relationship<HKT extends PgQueryResultHKT>(
         eq(decisionShares.actorId, actorId),
       ),
     );
+  if (share?.shared === false) return null;
   return share?.shared
     ? ("explicitly_shared" as const)
     : ("workspace" as const);
 }
 
 export function recordsFor(member: WeddingMembership, action: "view" | "edit") {
-  const allowed = permits(member, action)
-    ? sql`true`
-    : permits(member, action, "decisions", "explicitly_shared")
-      ? sql`exists(select 1 from ${decisionShares} where ${decisionShares.weddingId}=${decisions.weddingId} and ${decisionShares.decisionId}=${decisions.id} and ${decisionShares.actorId}=${member.actorId} and ${decisionShares.shared})`
-      : sql`false`;
+  // Explicit removal overrides workspace View until the decision is shared
+  // again. Only an absent row falls back to the area permission (DEC-461).
+  const allowed = permits(member, action, "decisions", "explicitly_shared")
+    ? sql`coalesce((select ${decisionShares.shared} from ${decisionShares}
+        where ${decisionShares.weddingId}=${decisions.weddingId}
+        and ${decisionShares.decisionId}=${decisions.id}
+        and ${decisionShares.actorId}=${member.actorId}),${permits(member, action)})`
+    : sql`false`;
   return and(eq(decisions.weddingId, member.weddingId), allowed)!;
 }
 
@@ -114,14 +148,16 @@ export async function reader<HKT extends PgQueryResultHKT>(
   actorId: string,
   weddingId: string,
 ) {
-  const loaded = await new DatabaseWeddingAuthorizationState(
+  const loaded = await new DecisionAuthorizationState(
     db,
+    weddingId,
   ).loadWeddingMembership({ actorId, weddingId });
   if (!loaded) throw new DecisionError("denied");
   const member = parseWeddingMembership(loaded.membership);
   if (
     !permits(member, "view") &&
-    !permits(member, "view", "decisions", "explicitly_shared")
+    !permits(member, "view", "decisions", "explicitly_shared") &&
+    !permits(member, "edit", "decisions", "new_record")
   )
     throw new DecisionError("denied");
   return { member, scope: loaded.permissionScopeVersion };
@@ -151,19 +187,18 @@ export async function writer<HKT extends PgQueryResultHKT>(
     weddingId,
     eq(weddingMemberships.actorId, actorId),
   );
-  const member = members.values().next().value;
-  if (!member) throw new DecisionError("denied");
+  if (!members.size) throw new DecisionError("denied");
+  // The operation was consumed before acquiring the locks. A permission
+  // change (even a revoke followed by a re-share) may have committed while
+  // we waited. Revalidate the version while both locks are held.
+  const { member, scope } = await reader(call.session, actorId, weddingId);
+  if (scope !== call.authorization.permissionScopeVersion)
+    throw new DecisionError("denied");
   const relation =
     resource.kind === "existing"
       ? await relationship(call.session, weddingId, resource.id, actorId)
       : "new_record";
-  if (!permits(member, "edit", "decisions", relation))
-    throw new DecisionError("denied");
-  if (
-    resource.kind === "catalog" &&
-    !permits(member, "edit") &&
-    !permits(member, "edit", "decisions", "explicitly_shared")
-  )
+  if (!relation || !permits(member, "edit", "decisions", relation))
     throw new DecisionError("denied");
   return member;
 }

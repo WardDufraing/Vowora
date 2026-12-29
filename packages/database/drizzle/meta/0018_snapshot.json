@@ -1,5 +1,5 @@
 {
-  "id": "177d19ba-dd80-4885-81dc-0b3b00bb809d",
+  "id": "e709ff3b-4c5b-4a15-b33a-0c61feaad989",
   "prevId": "363730d0-937d-44e7-a05f-d6a562129ec9",
   "version": "7",
   "dialect": "postgresql",
@@ -524,6 +524,12 @@
         "occurred_at": {
           "name": "occurred_at",
           "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true
+        },
+        "actor_had_view": {
+          "name": "actor_had_view",
+          "type": "boolean",
           "primaryKey": false,
           "notNull": true
         },

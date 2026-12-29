@@ -24,6 +24,7 @@ import type { WeddingDatabase } from "./weddings.js";
 import { lockedMembers } from "./membership-locks.js";
 import {
   DecisionError,
+  DecisionAuthorizationState,
   reader,
   writer,
   permits,
@@ -57,6 +58,14 @@ async function manager<HKT extends PgQueryResultHKT>(
   throw new DecisionError("denied");
 }
 const roles = ["helper", "coordinator", "read_only_guest"];
+function effectiveAccess(member: WeddingMembership, shared: boolean | null) {
+  if (shared === false) return "none";
+  const relationship = shared ? "explicitly_shared" : "workspace";
+  if (permits(member, "edit", "decisions", relationship)) return "edit";
+  if (permits(member, "view", "decisions", relationship)) return "view";
+  return "none";
+}
+
 async function overview<HKT extends PgQueryResultHKT>(
   db: WeddingDatabase<HKT>,
   weddingId: string,
@@ -99,17 +108,12 @@ async function overview<HKT extends PgQueryResultHKT>(
         permissionOverrides,
         accessExpiresAt: accessExpiresAt?.toISOString() ?? null,
       });
-      const relationship = shared ? "explicitly_shared" : "workspace";
       return {
         actorId,
         name,
         version: version ?? 0,
         shared: shared ?? false,
-        access: permits(target, "edit", "decisions", relationship)
-          ? "edit"
-          : permits(target, "view", "decisions", relationship)
-            ? "view"
-            : "none",
+        access: effectiveAccess(target, shared),
       };
     }),
   };
@@ -148,8 +152,9 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
             inArray(members.role, roles),
           )!,
         );
-        const target = locked.values().next().value;
+        const [membershipId, target] = locked.entries().next().value ?? [];
         if (
+          !membershipId ||
           !target ||
           (change.shared &&
             !permits(target, "view", "decisions", "explicitly_shared"))
@@ -184,6 +189,36 @@ export function decisionShares<HKT extends PgQueryResultHKT>(
               target: [shares.weddingId, shares.actorId, shares.decisionId],
               set: values,
             });
+          const current = await new DecisionAuthorizationState(
+            tx,
+            weddingId,
+          ).loadWeddingMembership({ actorId: change.actorId, weddingId });
+          if (!current) throw new DecisionError("denied");
+          const unchanged =
+            effectiveAccess(target, before?.shared ?? null) ===
+            effectiveAccess(target, change.shared);
+          await appendAuthorizedOutboxEvent(
+            call.authorization,
+            tx,
+            createOutboxEventEnvelope(call.authorization, {
+              eventId: createUuidV7(),
+              schemaVersion: 1,
+              eventType: "authorization.permission_scope_invalidated",
+              occurredAt: new Date().toISOString(),
+              payload: {
+                change: "permissions_changed",
+                effectiveAccess: unchanged
+                  ? "unchanged"
+                  : change.shared
+                    ? "expanded"
+                    : "reduced",
+                membershipId,
+                permissionScopeVersion: current.permissionScopeVersion,
+                scope: "wedding",
+                scopeId: weddingId,
+              },
+            }),
+          );
           // DEC-462–466. Delivery resolves the affected member, other partner
           // and lead. Individual shares stay out of workspace activity.
           await appendAuthorizedOutboxEvent(

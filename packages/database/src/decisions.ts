@@ -119,10 +119,11 @@ export async function listDecisions<HKT extends PgQueryResultHKT>(
         .limit(limit + 1);
       const items = rows.slice(0, limit).map((row) => visible(row, member));
       const last = items.at(-1);
+      const editable = permits(member, "edit", "decisions", "new_record");
       return {
         items,
-        editable: permits(member, "edit", "decisions", "explicitly_shared"),
-        creatable: permits(member, "edit", "decisions", "new_record"),
+        editable,
+        creatable: editable,
         catalog: await catalog(tx, member, new Date()),
         next:
           last && rows.length > limit
@@ -179,14 +180,13 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
       });
       const { actorId, activeWeddingId: weddingId } = call.authorization;
       const { member, scope } = await reader(call.session, actorId, weddingId!);
-      if (
-        !permits(
-          member,
-          "view",
-          "decisions",
-          await relationship(call.session, weddingId!, id, actorId),
-        )
-      )
+      const relation = await relationship(
+        call.session,
+        weddingId!,
+        id,
+        actorId,
+      );
+      if (!relation || !permits(member, "view", "decisions", relation))
         throw new DecisionError("denied");
       validatePage(input, scope);
       const { limit, page } = input;
@@ -195,6 +195,7 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
         .select({
           actorId: history.actorId,
           actorName: user.name,
+          actorHadView: history.actorHadView,
           occurredAt: history.occurredAt,
           version: history.version,
           previous: history.previous,
@@ -213,6 +214,7 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
         .limit(limit + 1);
       // Retain attribution when a share or the underlying area access changes.
       const removed = new Set<string>();
+      const revoked = new Set<string>();
       const state = new DatabaseWeddingAuthorizationState(call.session);
       for (const actorId of new Set(
         rows.slice(0, limit).map((row) => row.actorId),
@@ -221,22 +223,35 @@ export function readDecisionHistory<HKT extends PgQueryResultHKT>(
           actorId,
           weddingId: weddingId!,
         });
-        if (
+        const relation = await relationship(
+          call.session,
+          weddingId!,
+          id,
+          actorId,
+        );
+        if (!relation) revoked.add(actorId);
+        else if (
           !loaded ||
           !permits(
             parseWeddingMembership(loaded.membership),
             "view",
             "decisions",
-            await relationship(call.session, weddingId!, id, actorId),
+            relation,
           )
-        )
-          removed.add(actorId);
+        ) {
+          // A current share proves the actor previously had View, even when
+          // their area access was subsequently removed.
+          if (relation === "explicitly_shared") revoked.add(actorId);
+          else removed.add(actorId);
+        }
       }
       const items = rows
         .slice(0, limit)
-        .map(({ previous, current, occurredAt, ...row }) => ({
+        .map(({ previous, current, occurredAt, actorHadView, ...row }) => ({
           ...row,
-          accessRemoved: removed.has(row.actorId),
+          accessRemoved:
+            revoked.has(row.actorId) ||
+            (actorHadView && removed.has(row.actorId)),
           occurredAt: occurredAt.toISOString(),
           previous: previous && visible(previous, member),
           current: visible(current, member),
@@ -279,7 +294,15 @@ export function createDecision<HKT extends PgQueryResultHKT>(
     if (existing) {
       const { requestFingerprint: prior, ...item } = existing;
       if (prior !== requestFingerprint) throw new DecisionError("conflict");
-      return permits(member, "view") ? visible(item, member) : { id: item.id };
+      const relation = await relationship(
+        call.session,
+        weddingId,
+        item.id,
+        creatorActorId,
+      );
+      return relation && permits(member, "view", "decisions", relation)
+        ? visible(item, member)
+        : { id: item.id };
     }
     await purgeExpired(call, new Date());
     if (fields.categoryId)
@@ -294,10 +317,9 @@ export function createDecision<HKT extends PgQueryResultHKT>(
         creatorActorId,
       })
       .returning(projection);
-    await activity(call, saved!, null);
-    return permits(member, "view")
-      ? visible(saved!, member)
-      : { id: saved!.id };
+    const actorHadView = permits(member, "view");
+    await activity(call, saved!, null, actorHadView);
+    return actorHadView ? visible(saved!, member) : { id: saved!.id };
   });
 }
 

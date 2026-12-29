@@ -23,6 +23,7 @@ export async function activity<HKT extends PgQueryResultHKT>(
   call: DecisionCall<HKT>,
   saved: Decision,
   previous: DecisionFields | null,
+  actorHadView = true,
 ) {
   const { id, version, ...current } = saved;
   const changedFields = (
@@ -32,6 +33,7 @@ export async function activity<HKT extends PgQueryResultHKT>(
   await call.session.insert(decisionHistory).values({
     weddingId: call.authorization.activeWeddingId!,
     actorId: call.authorization.actorId,
+    actorHadView,
     decisionId: id,
     version,
     previous,
